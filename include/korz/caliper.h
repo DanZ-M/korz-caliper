@@ -18,3 +18,12 @@ void korz_caliper_forget(void);
 /* Switch the bridge on/off (off = disconnect, stop looking). Not saved: on after a restart. */
 void korz_caliper_set_enabled(bool on);
 bool korz_caliper_is_enabled(void);
+
+/*
+ * Readings for another module (e.g. a calculator). With a handler set, the device's keys are not
+ * typed: the characters of one reading (digits, '.', '-') are collected and the handler gets the
+ * text when the device ends the reading (Enter or Tab). NULL = type as usual. The handler runs
+ * on the system work queue.
+ */
+typedef void (*korz_caliper_reading_handler_t)(const char *text);
+void korz_caliper_set_reading_handler(korz_caliper_reading_handler_t handler);

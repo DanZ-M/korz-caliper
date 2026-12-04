@@ -304,8 +304,52 @@ struct cal_report {
 K_MSGQ_DEFINE(cal_report_q, sizeof(struct cal_report), 16, 4);
 
 static uint8_t held[MAX_KEYS];
+static bool held_typed[MAX_KEYS]; /* false: taken by the reading handler, not typed */
 static uint8_t nheld;
 static atomic_t release_all_req;
+
+/* ---- readings for another module ---- */
+
+static korz_caliper_reading_handler_t reading_handler;
+static char reading[24];
+static uint8_t reading_len;
+
+void korz_caliper_set_reading_handler(korz_caliper_reading_handler_t handler)
+{
+	reading_handler = handler;
+	reading_len = 0;
+}
+
+/* one key of a reading (raw usage from the device); true when the reading is complete */
+static void reading_key(uint8_t u)
+{
+	u = keypad_to_digit(u);
+
+	char c = 0;
+
+	if (u >= HID_USAGE_KEY_KEYBOARD_1_AND_EXCLAMATION &&
+	    u <= HID_USAGE_KEY_KEYBOARD_9_AND_LEFT_PARENTHESIS) {
+		c = '1' + (u - HID_USAGE_KEY_KEYBOARD_1_AND_EXCLAMATION);
+	} else if (u == HID_USAGE_KEY_KEYBOARD_0_AND_RIGHT_PARENTHESIS) {
+		c = '0';
+	} else if (u == HID_USAGE_KEY_KEYBOARD_PERIOD_AND_GREATER_THAN ||
+		   u == HID_USAGE_KEY_KEYBOARD_COMMA_AND_LESS_THAN) {
+		c = '.';
+	} else if (u == HID_USAGE_KEY_KEYBOARD_MINUS_AND_UNDERSCORE) {
+		c = '-';
+	} else if (u == HID_USAGE_KEY_KEYBOARD_RETURN_ENTER || u == HID_USAGE_KEY_KEYBOARD_TAB) {
+		if (reading_len > 0 && reading_handler != NULL) {
+			reading[reading_len] = '\0';
+			LOG_INF("caliper: reading '%s' to the handler", reading);
+			reading_handler(reading);
+		}
+		reading_len = 0;
+		return;
+	}
+	if (c != 0 && reading_len < sizeof(reading) - 1) {
+		reading[reading_len++] = c;
+	}
+}
 
 static void send(uint8_t usage, bool pressed)
 {
@@ -320,9 +364,12 @@ static void send(uint8_t usage, bool pressed)
 static void release_all(void)
 {
 	for (int i = 0; i < nheld; i++) {
-		send(held[i], false);
+		if (held_typed[i]) {
+			send(held[i], false);
+		}
 	}
 	nheld = 0;
+	reading_len = 0;
 }
 
 static bool in_set(const uint8_t *set, int n, uint8_t u)
@@ -385,16 +432,29 @@ static void process(const struct cal_report *rep)
 	/* releases first, then presses, in report order */
 	for (int i = 0; i < nheld;) {
 		if (!in_set(now, n, held[i])) {
-			send(held[i], false);
-			held[i] = held[--nheld];
+			if (held_typed[i]) {
+				send(held[i], false);
+			}
+			nheld--;
+			held[i] = held[nheld];
+			held_typed[i] = held_typed[nheld];
 		} else {
 			i++;
 		}
 	}
 	for (int i = 0; i < n; i++) {
 		if (!in_set(held, nheld, now[i]) && nheld < MAX_KEYS) {
-			held[nheld++] = now[i];
-			send(now[i], true);
+			/* decided at press time, so a key is released the way it was pressed */
+			bool typed = reading_handler == NULL;
+
+			held[nheld] = now[i];
+			held_typed[nheld] = typed;
+			nheld++;
+			if (typed) {
+				send(now[i], true);
+			} else {
+				reading_key(now[i]);
+			}
 		}
 	}
 }
