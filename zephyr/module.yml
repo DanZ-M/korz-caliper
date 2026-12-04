@@ -1,0 +1,6 @@
+name: korz-caliper
+build:
+  cmake: .
+  kconfig: Kconfig
+  settings:
+    dts_root: .
