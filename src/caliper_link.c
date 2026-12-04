@@ -44,10 +44,13 @@ static bt_le_scan_cb_t *zmk_cb; /* non-NULL: ZMK's split central wants a scan */
 static struct bt_le_scan_param zmk_param;
 static bool scanning;      /* the real scanner is running */
 static bool scanning_zmk;  /* ... with ZMK's parameters */
+static bool scanning_us;   /* ... active, for the caliper */
 
+/* Active: many devices send their name and HID service only in the scan response. */
 static const struct bt_le_scan_param cal_param = {
-	.type = BT_LE_SCAN_TYPE_PASSIVE,
-	.options = BT_LE_SCAN_OPT_FILTER_DUPLICATE,
+	.type = BT_LE_SCAN_TYPE_ACTIVE,
+	/* no duplicate filter: a device first seen too far away must be seen again when closer */
+	.options = BT_LE_SCAN_OPT_NONE,
 	.interval = MS_TO_SCAN_UNITS(CAL_SCAN_INTERVAL_MS),
 	.window = MS_TO_SCAN_UNITS(CAL_SCAN_WINDOW_MS),
 };
@@ -116,13 +119,19 @@ static int apply_locked(void)
 		scan_stop_locked();
 		return 0;
 	}
-	if (scanning && scanning_zmk == for_zmk) {
+	if (scanning && scanning_zmk == for_zmk && scanning_us == for_us) {
 		return 0; /* already running with the right parameters */
 	}
 
 	scan_stop_locked();
 
-	int err = __real_bt_le_scan_start(for_zmk ? &zmk_param : &cal_param, scan_cb);
+	struct bt_le_scan_param p = for_zmk ? zmk_param : cal_param;
+
+	if (for_us) {
+		p.type = BT_LE_SCAN_TYPE_ACTIVE; /* ZMK ignores scan responses, so this is safe */
+		p.options &= ~BT_LE_SCAN_OPT_FILTER_DUPLICATE;
+	}
+	int err = __real_bt_le_scan_start(&p, scan_cb);
 
 	if (err && err != -EALREADY) {
 		LOG_WRN("scan start failed (%d), retry in 1 s", err);
@@ -131,6 +140,7 @@ static int apply_locked(void)
 	}
 	scanning = true;
 	scanning_zmk = for_zmk;
+	scanning_us = for_us;
 	return 0;
 }
 
@@ -236,40 +246,141 @@ static void cal_connect(const bt_addr_le_t *addr)
 	k_mutex_unlock(&lock);
 }
 
+/* A device's advert (connectable?) and scan response (name, HID?) arrive separately:
+ * remember what each address has shown so far. */
+struct cand {
+	bool used;
+	bool connectable;
+	bool hid;
+	bool logged;
+	bt_addr_le_t addr;
+	char name[32];
+};
+
+static struct cand cands[8];
+static uint8_t cand_next;
+
+static struct {
+	uint32_t adverts;
+	uint32_t hid;
+	char last_name[32];
+	int8_t last_rssi;
+	bool any_hid;
+} stats;
+
+static struct cand *cand_get(const bt_addr_le_t *addr)
+{
+	for (int i = 0; i < ARRAY_SIZE(cands); i++) {
+		if (cands[i].used && bt_addr_le_eq(&cands[i].addr, addr)) {
+			return &cands[i];
+		}
+	}
+	struct cand *c = &cands[cand_next];
+
+	cand_next = (cand_next + 1) % ARRAY_SIZE(cands);
+	memset(c, 0, sizeof(*c));
+	c->used = true;
+	c->addr = *addr;
+	return c;
+}
+
 static void cal_check_adv(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 			  struct net_buf_simple *ad)
 {
-	if (type != BT_GAP_ADV_TYPE_ADV_IND && type != BT_GAP_ADV_TYPE_ADV_DIRECT_IND) {
-		return; /* not connectable */
-	}
+	stats.adverts++;
 
 	if (have_bond) {
 		/* the host resolves private addresses of bonded devices to their identity */
-		if (bt_addr_le_eq(addr, &bond_addr)) {
+		if ((type == BT_GAP_ADV_TYPE_ADV_IND || type == BT_GAP_ADV_TYPE_ADV_DIRECT_IND) &&
+		    bt_addr_le_eq(addr, &bond_addr)) {
 			cal_connect(addr);
 		}
 		return;
 	}
 
-	if (type != BT_GAP_ADV_TYPE_ADV_IND || rssi < CAL_PAIR_MIN_RSSI) {
+	if (type != BT_GAP_ADV_TYPE_ADV_IND && type != BT_GAP_ADV_TYPE_SCAN_RSP) {
 		return;
 	}
 
 	struct adv_info info = {0};
 
 	bt_data_parse(ad, adv_parse, &info);
-	if (!info.hid) {
-		return;
+
+	/* A scan response follows its advert within milliseconds, so a small rolling cache of
+	 * recent addresses is enough to join the two. */
+	struct cand *c = NULL;
+
+	for (int i = 0; i < ARRAY_SIZE(cands); i++) {
+		if (cands[i].used && bt_addr_le_eq(&cands[i].addr, addr)) {
+			c = &cands[i];
+		}
 	}
-	if (sizeof(CAL_NAME_PREFIX) > 1 &&
-	    strncmp(info.name, CAL_NAME_PREFIX, sizeof(CAL_NAME_PREFIX) - 1) != 0) {
-		LOG_DBG("caliper: HID device '%s' skipped (name filter)", info.name);
+	if (c == NULL) {
+		if (type != BT_GAP_ADV_TYPE_ADV_IND && !info.hid) {
+			return; /* scan response of a device whose advert was not kept */
+		}
+		c = cand_get(addr);
+	}
+	if (type == BT_GAP_ADV_TYPE_ADV_IND) {
+		c->connectable = true;
+	}
+	if (info.hid) {
+		c->hid = true;
+	}
+	if (info.name[0]) {
+		strncpy(c->name, info.name, sizeof(c->name) - 1);
+	}
+	if (!c->hid) {
 		return;
 	}
 
-	LOG_INF("caliper: new HID device '%s' rssi %d", info.name, rssi);
+	stats.hid++;
+	stats.any_hid = true;
+	stats.last_rssi = rssi;
+	strncpy(stats.last_name, c->name, sizeof(stats.last_name) - 1);
+
+	const char *why = NULL;
+
+	if (!c->connectable) {
+		why = "not connectable (yet)";
+	} else if (rssi < CAL_PAIR_MIN_RSSI) {
+		why = "too far (CAL_PAIR_MIN_RSSI)";
+	} else if (sizeof(CAL_NAME_PREFIX) > 1 &&
+		   strncmp(c->name, CAL_NAME_PREFIX, sizeof(CAL_NAME_PREFIX) - 1) != 0) {
+		why = "name does not match CAL_NAME_PREFIX";
+	}
+	if (why != NULL) {
+		if (!c->logged) {
+			char s[BT_ADDR_LE_STR_LEN];
+
+			bt_addr_le_to_str(addr, s, sizeof(s));
+			LOG_INF("caliper: HID device '%s' %s rssi %d skipped: %s", c->name, s, rssi,
+				why);
+			c->logged = true;
+		}
+		return;
+	}
+
+	LOG_INF("caliper: new HID device '%s' rssi %d", c->name, rssi);
 	cal_connect(addr);
 }
+
+/* every 30 s while searching: one line that says what the scanner sees */
+static void status_fn(struct k_work *work)
+{
+	if (enabled && started && cal_conn == NULL) {
+		LOG_INF("caliper: searching for %s; scanner %s; last 30 s: %u adverts, %u from HID "
+			"devices%s%s",
+			have_bond ? "the paired device" : "a new HID device",
+			scanning ? (scanning_zmk ? "on (shared with halves)" : "on") : "OFF",
+			stats.adverts, stats.hid, stats.any_hid ? ", last: " : "",
+			stats.any_hid ? stats.last_name : "");
+	}
+	memset(&stats, 0, sizeof(stats));
+	k_work_reschedule(k_work_delayable_from_work(work), K_SECONDS(30));
+}
+
+static K_WORK_DELAYABLE_DEFINE(status_work, status_fn);
 
 static void scan_cb(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 		    struct net_buf_simple *ad)
@@ -353,10 +464,16 @@ static void on_security_changed(struct bt_conn *conn, bt_security_t level,
 		return;
 	}
 	if (err) {
-		LOG_WRN("caliper: pairing/encryption failed (err %d)%s", err,
-			err == BT_SECURITY_ERR_PIN_OR_KEY_MISSING
-				? ": the caliper lost its pairing, use &cal CAL_FORGET and pair again"
-				: "");
+		const char *hint = "";
+
+		if (err == BT_SECURITY_ERR_PIN_OR_KEY_MISSING) {
+			hint = ": the caliper lost its pairing, use &cal CAL_FORGET and pair again";
+		} else if ((err == BT_SECURITY_ERR_AUTH_REQUIREMENT ||
+			    err == BT_SECURITY_ERR_PAIR_NOT_SUPPORTED) &&
+			   !IS_ENABLED(CONFIG_KORZ_CALIPER_LEGACY_PAIRING)) {
+			hint = ": the device needs legacy pairing, see CONFIG_KORZ_CALIPER_LEGACY_PAIRING";
+		}
+		LOG_WRN("caliper: pairing/encryption failed (err %d)%s", err, hint);
 		bt_conn_disconnect(conn, BT_HCI_ERR_AUTH_FAIL);
 		return;
 	}
@@ -450,9 +567,12 @@ static void start_fn(struct k_work *work)
 		k_work_reschedule(k_work_delayable_from_work(work), K_SECONDS(1));
 		return;
 	}
-	LOG_INF("caliper: searching (%s)", have_bond ? "paired device" : "new device");
+	LOG_INF("caliper: started, searching for %s (min rssi %d, name prefix '%s')",
+		have_bond ? "the paired device" : "a new HID device", CAL_PAIR_MIN_RSSI,
+		CAL_NAME_PREFIX);
 	started = true;
 	apply_fn(NULL);
+	k_work_reschedule(&status_work, K_SECONDS(30));
 }
 
 static K_WORK_DELAYABLE_DEFINE(start_work, start_fn);

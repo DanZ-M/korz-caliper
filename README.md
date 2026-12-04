@@ -60,8 +60,17 @@ Flash the dongle only; the halves don't change.
 
 ## Limits
 
-- ZMK forces "LE Secure Connections only" pairing. A device that can only do the older legacy
-  pairing won't pair. The log shows `pairing/encryption failed`.
+- ZMK builds the Bluetooth stack for "LE Secure Connections only" pairing. A device that can
+  only do the older legacy pairing fails with `pairing/encryption failed (err 4)`. For those,
+  add to the dongle's `.conf`:
+  ```
+  CONFIG_KORZ_CALIPER_LEGACY_PAIRING=y
+  CONFIG_BT_SMP_MIN_ENC_KEY_SIZE=7
+  ```
+  This compiles legacy pairing back into the Bluetooth host library (see `src/legacy_pairing.h`).
+  Computers and halves that support Secure Connections still use it. The stored bond size
+  changes, so the dongle forgets every bond on the first boot with it on (and again when it is
+  switched off): settings-reset the dongle and both halves, then re-pair the computers.
 - With `CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING`, ZMK queues a battery event with an
   invalid half number whenever the caliper's link drops. The module wraps
   `zmk_split_transport_central_peripheral_event_handler` and drops those events. After a ZMK

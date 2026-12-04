@@ -26,6 +26,17 @@ config KORZ_CALIPER_REPORT_MAP_SIZE
 	default 512
 	range 64 2048
 
+config KORZ_CALIPER_LEGACY_PAIRING
+	bool "Allow legacy (pre-4.2) Bluetooth pairing, for devices without LE Secure Connections"
+	help
+	  ZMK builds the Bluetooth stack for LE Secure Connections pairing only (it selects
+	  BT_SMP_SC_PAIR_ONLY). Many cheap BLE keyboards and calipers can only do legacy pairing and
+	  fail with "pairing/encryption failed (err 4)". This switches the legacy code back on in the
+	  Bluetooth host library only (src/legacy_pairing.h). Computers that support Secure
+	  Connections keep using it; legacy is only used when the other side cannot do better.
+	  The stored bond size changes, so after the first flash with this on (and again after
+	  switching it off) the dongle forgets its bonds: re-pair the halves and the computers.
+
 config KORZ_CALIPER_BEHAVIOR
 	bool "&cal behavior (forget the paired device, switch the bridge on/off)"
 	default y
