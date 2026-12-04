@@ -1,0 +1,5 @@
+description: korz-caliper commands (forget the paired caliper, switch the bridge on/off)
+
+compatible: "korz,behavior-caliper"
+
+include: one_param.yaml
