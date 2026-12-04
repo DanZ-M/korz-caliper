@@ -1,0 +1,11 @@
+/* korz-caliper: &cal CAL_FORGET | CAL_ONOFF | CAL_ON | CAL_OFF  (needs #include <dt-bindings/korz/caliper.h>) */
+/ {
+    behaviors {
+        /omit-if-no-ref/
+        cal: caliper {
+            compatible = "korz,behavior-caliper";
+            #binding-cells = <1>;
+            display-name = "Caliper";
+        };
+    };
+};
