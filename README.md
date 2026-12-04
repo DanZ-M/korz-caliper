@@ -1,0 +1,75 @@
+# korz-caliper
+
+A ZMK module for a dongle (split central). The dongle connects to a Bluetooth LE device that
+types like a keyboard, for example an iGaging OriginCal wireless caliper. It changes the keys you
+choose (Enter → Tab, drop Space, ...) and sends the readings to the computer as if they were
+typed on the keyboard. The output goes over USB or the active Bluetooth profile, whatever the
+keyboard is using at the time.
+
+It does the same job as a separate HID Remapper dongle: the caliper pairs with the korz dongle and
+needs no software on the computer.
+
+## Wiring it into a ZMK config (dongle build only)
+
+1. `config/west.yml`: add the repo as a project, like keyfx:
+   ```yaml
+       - name: korz-caliper
+         remote: DanZ-M
+         revision: main
+   ```
+2. Copy `caliper_config.h` to `config/caliper_config.h` and edit it there. If the file is
+   missing, the module uses the defaults shown in it.
+3. In the dongle's `.conf`, enable the module and add one Bluetooth link and one bond for the
+   caliper (a dongle with 2 halves and 5 profiles goes from 7 to 8):
+   ```
+   CONFIG_KORZ_CALIPER=y
+   CONFIG_BT_MAX_CONN=8
+   CONFIG_BT_MAX_PAIRED=8
+   ```
+4. Optional, in the keymap: `#include <dt-bindings/korz/caliper.h>` and
+   `#include <behaviors/caliper.dtsi>`, then bind `&cal CAL_FORGET` (forget the caliper so a new
+   one can pair) and/or `&cal CAL_ONOFF` (switch the bridge off/on). `CAL_ON` and `CAL_OFF` are
+   also available.
+
+Flash the dongle only; the halves don't change.
+
+## Pairing
+
+- Unpair the caliper from anything else first: the HID Remapper dongle and the PC's Bluetooth.
+- Put the caliper in pairing mode, close to the dongle. When nothing is paired yet, the dongle
+  takes the first Bluetooth keyboard-type device it sees that passes `CAL_NAME_PREFIX` and
+  `CAL_PAIR_MIN_RSSI`, then remembers it.
+- After that it reconnects to that caliper by itself whenever the caliper wakes up.
+- To change calipers: `&cal CAL_FORGET`, or `&bt BT_CLR_ALL` on the dongle (that also clears
+  the computers).
+
+## How it works
+
+- `src/caliper_link.c` handles scanning, connecting, pairing and remembering the address
+  (settings key `korz_cal/addr`). ZMK's split central assumes it owns the radio scanner, so its
+  `bt_le_scan_start/stop` calls are wrapped at link time: one scan serves both, ZMK always sees
+  every advertisement first, and a stop is real when either side opens a link.
+- `src/caliper_hogp.c` is a small HID-over-GATT client. It finds the HID service, reads the
+  report references and the report map, and subscribes to the input reports.
+- `src/caliper_keys.c` parses the report map (modifier bitmap, key array, NKRO bitmap) and turns
+  report changes into ZMK keycode events after `CAL_KEYPAD_TO_DIGITS` and `CAL_REMAP`. Other
+  listeners (HID, caps word, keyfx) see the keys like keyboard keys. If there's no usable report
+  map, 8-byte reports are read as the standard keyboard report.
+- `include/korz/caliper.h` lets other modules (keyfx, e-paper) read the state: off / searching /
+  setup / ready.
+
+## Limits
+
+- ZMK forces "LE Secure Connections only" pairing. A device that can only do the older legacy
+  pairing won't pair. The log shows `pairing/encryption failed`.
+- With `CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_FETCHING`, ZMK queues a battery event with an
+  invalid half number whenever the caliper's link drops. The module wraps
+  `zmk_split_transport_central_peripheral_event_handler` and drops those events. After a ZMK
+  update, check that this function still exists with the same signature.
+- Only keyboard keys are passed on (HID page 7). Media keys and mouse reports from the device are
+  ignored.
+
+## Debugging
+
+Build the dongle with the `zmk-usb-logging` snippet and `CONFIG_KORZ_CALIPER_LOG_LEVEL_DBG=y`.
+Every log line starts with `caliper:`. The debug level also dumps the device's report map.

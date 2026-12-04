@@ -1,0 +1,38 @@
+config KORZ_CALIPER
+	bool "korz caliper: a Bluetooth keyboard-type device (caliper) types through this keyboard"
+	depends on ZMK_BLE
+	# key events and the HID report live on the central (the dongle)
+	depends on !ZMK_SPLIT || ZMK_SPLIT_ROLE_CENTRAL
+	select BT_CENTRAL
+	select BT_OBSERVER
+	select BT_GATT_CLIENT
+	select SETTINGS
+	help
+	  The dongle connects to a Bluetooth LE HID keyboard device (for example a wireless caliper),
+	  reads what it types, changes keys as set in config/caliper_config.h (Enter -> Tab, drop
+	  Space, ...) and sends the result to the computer as if it was typed on the keyboard.
+	  Needs one more Bluetooth connection and one more bond: raise CONFIG_BT_MAX_CONN and
+	  CONFIG_BT_MAX_PAIRED by one in the dongle's .conf.
+
+if KORZ_CALIPER
+
+config KORZ_CALIPER_MAX_REPORTS
+	int "Most HID report characteristics read from the device"
+	default 8
+	range 1 16
+
+config KORZ_CALIPER_REPORT_MAP_SIZE
+	int "Largest HID report map (descriptor) kept, bytes"
+	default 512
+	range 64 2048
+
+config KORZ_CALIPER_BEHAVIOR
+	bool "&cal behavior (forget the paired device, switch the bridge on/off)"
+	default y
+	depends on DT_HAS_KORZ_BEHAVIOR_CALIPER_ENABLED
+
+module = KORZ_CALIPER
+module-str = korz caliper
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # KORZ_CALIPER
