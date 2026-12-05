@@ -82,3 +82,8 @@ Flash the dongle only; the halves don't change.
 
 Build the dongle with the `zmk-usb-logging` snippet and `CONFIG_KORZ_CALIPER_LOG_LEVEL_DBG=y`.
 Every log line starts with `caliper:`. The debug level also dumps the device's report map.
+
+
+## For displays and lights
+
+`korz/caliper.h` raises `korz_caliper_changed` (state and on/off) whenever either changes; korz-epaper draws it between the halves and keyfx has the rule source `CI_CALIPER_ON`.

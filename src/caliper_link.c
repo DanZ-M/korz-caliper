@@ -58,6 +58,23 @@ static const struct bt_le_scan_param cal_param = {
 static void apply_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(apply_work, apply_fn);
 
+ZMK_EVENT_IMPL(korz_caliper_changed);
+
+/* tell displays and lights when what they show has changed (state or on/off) */
+static void notify(void)
+{
+	static int last_state = -1;
+	static int last_enabled = -1;
+	enum korz_caliper_state st = korz_caliper_state();
+
+	if ((int)st == last_state && (int)enabled == last_enabled) {
+		return;
+	}
+	last_state = st;
+	last_enabled = enabled;
+	raise_korz_caliper_changed((struct korz_caliper_changed){.state = st, .enabled = enabled});
+}
+
 int __real_bt_le_scan_start(const struct bt_le_scan_param *param, bt_le_scan_cb_t cb);
 int __real_bt_le_scan_stop(void);
 
@@ -149,6 +166,7 @@ static void apply_fn(struct k_work *work)
 	k_mutex_lock(&lock, K_FOREVER);
 	apply_locked();
 	k_mutex_unlock(&lock);
+	notify();
 }
 
 /* ZMK's split central calls these through the linker wrap. */
@@ -503,6 +521,7 @@ void cal_link_setup_done(struct bt_conn *conn, bool ok)
 	}
 
 	ready = true;
+	notify();
 
 	const bt_addr_le_t *dst = bt_conn_get_dst(conn);
 

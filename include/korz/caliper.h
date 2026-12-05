@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <zmk/event_manager.h>
 
 enum korz_caliper_state {
 	KORZ_CALIPER_OFF,       /* bridge switched off (&cal CAL_ONOFF) */
@@ -9,6 +10,15 @@ enum korz_caliper_state {
 	KORZ_CALIPER_SETUP,     /* connected, pairing / reading its HID description */
 	KORZ_CALIPER_READY,     /* readings arrive */
 };
+
+/* Raised (on the system work queue) when korz_caliper_state() or korz_caliper_is_enabled() changes:
+ * for displays and lights, which then read the state functions below. */
+struct korz_caliper_changed {
+	enum korz_caliper_state state;
+	bool enabled;
+};
+
+ZMK_EVENT_DECLARE(korz_caliper_changed);
 
 enum korz_caliper_state korz_caliper_state(void);
 bool korz_caliper_is_paired(void);
