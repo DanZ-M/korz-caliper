@@ -87,3 +87,11 @@ Every log line starts with `caliper:`. The debug level also dumps the device's r
 ## For displays and lights
 
 `korz/caliper.h` raises `korz_caliper_changed` (state and on/off) whenever either changes; korz-epaper draws it between the halves and keyfx has the rule source `CI_CALIPER_ON`.
+
+## Values
+
+The `.conf` only holds the switches (`CONFIG_KORZ_CALIPER=y`, `CONFIG_KORZ_CALIPER_LEGACY_PAIRING`). Every number is
+in `config/caliper_config.h`; what it leaves out takes the default in `src/caliper_config_load.h`, and a value out of
+range stops the build with a message. The two buffer sizes, `CAL_MAX_REPORTS` (default 8, 1..16) and
+`CAL_REPORT_MAP_SIZE` (default 512 bytes, 64..2048), were `CONFIG_KORZ_CALIPER_MAX_REPORTS` and
+`CONFIG_KORZ_CALIPER_REPORT_MAP_SIZE` before; remove those lines from any `.conf`.

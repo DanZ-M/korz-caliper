@@ -16,16 +16,6 @@ config KORZ_CALIPER
 
 if KORZ_CALIPER
 
-config KORZ_CALIPER_MAX_REPORTS
-	int "Most HID report characteristics read from the device"
-	default 8
-	range 1 16
-
-config KORZ_CALIPER_REPORT_MAP_SIZE
-	int "Largest HID report map (descriptor) kept, bytes"
-	default 512
-	range 64 2048
-
 config KORZ_CALIPER_LEGACY_PAIRING
 	bool "Allow legacy (pre-4.2) Bluetooth pairing, for devices without LE Secure Connections"
 	help

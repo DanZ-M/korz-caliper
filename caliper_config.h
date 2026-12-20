@@ -12,6 +12,7 @@
  *   1. Which device        how a new device is recognised (first pairing)
  *   2. Searching           how often the dongle looks for it
  *   3. Key changes         Enter -> Tab, drop Space, ...
+ *   4. Buffers             limits for what is read from the device (rarely changed)
  *
  * RULES FOR EDITING
  *   - Key names are ZMK's (the ones you use in the keymap): ENTER, TAB, SPACE, N1, KP_N1, ...
@@ -61,3 +62,14 @@
 #define CAL_REMAP                \
     { ENTER, TAB },              \
     { SPACE, CAL_DROP }
+
+
+/* ===========================================================================
+ * 4. BUFFERS
+ * RAM the module keeps for what it reads from the device. Leave as is, unless the log (with
+ * CONFIG_KORZ_CALIPER_LOG_LEVEL_DBG=y) says "more reports than CAL_MAX_REPORTS" or
+ * "report map larger than CAL_REPORT_MAP_SIZE".
+ * =========================================================================== */
+
+#define CAL_MAX_REPORTS      8    /* most HID report characteristics read, 1 - 16               */
+#define CAL_REPORT_MAP_SIZE  512  /* largest HID report map (descriptor) kept, bytes, 64 - 2048 */

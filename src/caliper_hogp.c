@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "caliper_internal.h"
+#include "caliper_config_load.h" /* also reads config/caliper_config.h */
 
 LOG_MODULE_DECLARE(korz_caliper, CONFIG_KORZ_CALIPER_LOG_LEVEL);
 
@@ -45,14 +46,14 @@ static struct {
 	bool failed;
 	uint16_t start, end;
 	uint16_t map_handle;
-	struct report r[CONFIG_KORZ_CALIPER_MAX_REPORTS];
+	struct report r[CAL_MAX_REPORTS];
 	uint8_t count;
 	uint16_t vals[32]; /* value handles of every characteristic in the service */
 	uint8_t nvals;
 	uint8_t ref_i;
 	uint16_t map_len;
 	bool map_truncated;
-	uint8_t map[CONFIG_KORZ_CALIPER_REPORT_MAP_SIZE];
+	uint8_t map[CAL_REPORT_MAP_SIZE];
 } h;
 
 static struct bt_gatt_discover_params disc;
@@ -115,7 +116,7 @@ static uint8_t chars_cb(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			r->value_handle = c->value_handle;
 			r->props = c->properties;
 		} else {
-			LOG_WRN("caliper: more reports than CONFIG_KORZ_CALIPER_MAX_REPORTS");
+			LOG_WRN("caliper: more reports than CAL_MAX_REPORTS (caliper_config.h)");
 		}
 	}
 	return BT_GATT_ITER_CONTINUE;
@@ -308,7 +309,7 @@ static void step_fn(struct k_work *work)
 		int keyboards;
 
 		if (h.map_truncated) {
-			LOG_WRN("caliper: report map larger than CONFIG_KORZ_CALIPER_REPORT_MAP_SIZE, "
+			LOG_WRN("caliper: report map larger than CAL_REPORT_MAP_SIZE (caliper_config.h), "
 				"reading only the start");
 		}
 		LOG_HEXDUMP_DBG(h.map, h.map_len, "caliper: report map");
