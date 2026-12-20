@@ -35,6 +35,7 @@ static bool started;            /* CAL_START_DELAY_MS has passed */
 static struct bt_conn *cal_conn; /* our link (also while it is being created) */
 static bool connecting;          /* bt_conn_le_create sent, waiting for the result */
 static bool ready;               /* reports are coming */
+static bool window_open = (CAL_SEARCH_MINUTES == 0); /* a search window is open (always, with 0) */
 
 static bool have_bond;
 static bt_addr_le_t bond_addr;
@@ -57,6 +58,8 @@ static const struct bt_le_scan_param cal_param = {
 
 static void apply_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(apply_work, apply_fn);
+static void window_end_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(window_work, window_end_fn);
 
 ZMK_EVENT_IMPL(korz_caliper_changed);
 
@@ -93,6 +96,9 @@ enum korz_caliper_state korz_caliper_state(void)
 	if (cal_conn != NULL && !connecting) {
 		return KORZ_CALIPER_SETUP;
 	}
+	if (!window_open) {
+		return KORZ_CALIPER_RESTING;
+	}
 	return KORZ_CALIPER_SEARCHING;
 }
 
@@ -105,7 +111,7 @@ bool korz_caliper_is_enabled(void) { return enabled; }
 
 static bool we_want_scan(void)
 {
-	return enabled && started && cal_conn == NULL;
+	return enabled && started && cal_conn == NULL && window_open;
 }
 
 static void scan_stop_locked(void)
@@ -386,7 +392,7 @@ static void cal_check_adv(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 /* every 30 s while searching: one line that says what the scanner sees */
 static void status_fn(struct k_work *work)
 {
-	if (enabled && started && cal_conn == NULL) {
+	if (enabled && started && cal_conn == NULL && window_open) {
 		LOG_INF("caliper: searching for %s; scanner %s; last 30 s: %u adverts, %u from HID "
 			"devices%s%s",
 			have_bond ? "the paired device" : "a new HID device",
@@ -549,9 +555,45 @@ static int settings_set(const char *name, size_t len, settings_read_cb read_cb, 
 
 SETTINGS_STATIC_HANDLER_DEFINE(korz_cal, "korz_cal", NULL, settings_set, NULL, NULL);
 
+static void window_open_locked(void)
+{
+	window_open = true;
+#if CAL_SEARCH_MINUTES > 0
+	k_work_reschedule(&window_work, K_MINUTES(CAL_SEARCH_MINUTES));
+#endif
+}
+
+static void window_end_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	k_mutex_lock(&lock, K_FOREVER);
+	window_open = false;
+	LOG_INF("caliper: search window closed, resting");
+	k_mutex_unlock(&lock);
+	k_work_reschedule(&apply_work, K_NO_WAIT);
+}
+
+void korz_caliper_search(void)
+{
+	k_mutex_lock(&lock, K_FOREVER);
+	window_open_locked();
+	LOG_INF("caliper: search window open (%d min)", CAL_SEARCH_MINUTES);
+	k_mutex_unlock(&lock);
+	k_work_reschedule(&apply_work, K_NO_WAIT);
+}
+
+void korz_caliper_rest(void)
+{
+#if CAL_SEARCH_MINUTES > 0
+	k_work_cancel_delayable(&window_work);
+	window_end_fn(NULL);
+#endif
+}
+
 void korz_caliper_forget(void)
 {
 	k_mutex_lock(&lock, K_FOREVER);
+	window_open_locked(); /* forgetting is for pairing a new one: look for it */
 	if (have_bond) {
 		LOG_INF("caliper: forgetting the paired device");
 		bt_unpair(BT_ID_DEFAULT, &bond_addr); /* also drops the link if connected */
@@ -568,6 +610,9 @@ void korz_caliper_set_enabled(bool on)
 {
 	k_mutex_lock(&lock, K_FOREVER);
 	enabled = on;
+	if (on) {
+		window_open_locked();
+	}
 	LOG_INF("caliper: bridge %s", on ? "on" : "off");
 	if (!on && cal_conn != NULL && !connecting) {
 		bt_conn_disconnect(cal_conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
@@ -590,6 +635,15 @@ static void start_fn(struct k_work *work)
 		have_bond ? "the paired device" : "a new HID device", CAL_PAIR_MIN_RSSI,
 		CAL_NAME_PREFIX);
 	started = true;
+#if CAL_SEARCH_MINUTES > 0
+	if (CAL_SEARCH_AT_BOOT) {
+		k_mutex_lock(&lock, K_FOREVER);
+		window_open_locked();
+		k_mutex_unlock(&lock);
+	} else {
+		LOG_INF("caliper: resting until the search key is pressed (&cal CAL_SEARCH)");
+	}
+#endif
 	apply_fn(NULL);
 	k_work_reschedule(&status_work, K_SECONDS(30));
 }

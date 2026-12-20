@@ -47,6 +47,14 @@
 #define CAL_SCAN_WINDOW_MS    30   /* 3 - interval */
 #define CAL_START_DELAY_MS    2000 /* after power-on, before the first search                 */
 
+/* WHEN TO SEARCH
+ * A search is a window: the dongle looks for the caliper (and reconnects it after it slept) for
+ * CAL_SEARCH_MINUTES, then rests: no scanning for it, so more radio time for the halves and less
+ * power. A caliper that is connected when the window ends stays connected.
+ * Start a window with the key &cal CAL_SEARCH, end it early with &cal CAL_REST. */
+#define CAL_SEARCH_MINUTES    5    /* 0 = never rest, search all the time (as before); 1 - 1440 */
+#define CAL_SEARCH_AT_BOOT    1    /* 1 = open a window after power-on, 0 = wait for the key    */
+
 
 /* ===========================================================================
  * 3. KEY CHANGES

@@ -95,3 +95,14 @@ in `config/caliper_config.h`; what it leaves out takes the default in `src/calip
 range stops the build with a message. The two buffer sizes, `CAL_MAX_REPORTS` (default 8, 1..16) and
 `CAL_REPORT_MAP_SIZE` (default 512 bytes, 64..2048), were `CONFIG_KORZ_CALIPER_MAX_REPORTS` and
 `CONFIG_KORZ_CALIPER_REPORT_MAP_SIZE` before; remove those lines from any `.conf`.
+
+## When it searches
+
+The dongle looks for the caliper only inside a **search window**: `CAL_SEARCH_MINUTES` (default 5) after power-on
+(`CAL_SEARCH_AT_BOOT`), and after each press of `&cal CAL_SEARCH`. When the window closes the dongle rests: no
+scanning for the caliper. A caliper that is connected then stays connected; if it goes to sleep and drops, it is
+not looked for again until the next window. `&cal CAL_REST` closes the window at once. `CAL_SEARCH_MINUTES 0`
+searches all the time, as before. Forgetting the device (`&cal CAL_FORGET`) and switching the bridge on
+(`&cal CAL_ON`) also open a window.
+
+Add the keys where you want them, for example on the macro layer: `&cal CAL_SEARCH` and `&cal CAL_REST`.

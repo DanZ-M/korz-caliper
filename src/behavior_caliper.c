@@ -24,6 +24,12 @@ static int on_cal_pressed(struct zmk_behavior_binding *binding,
     case CAL_OFF:
         korz_caliper_set_enabled(false);
         break;
+    case CAL_SEARCH:
+        korz_caliper_search();
+        break;
+    case CAL_REST:
+        korz_caliper_rest();
+        break;
     default:
         return -ENOTSUP;
     }

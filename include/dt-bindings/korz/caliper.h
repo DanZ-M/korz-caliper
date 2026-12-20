@@ -5,3 +5,5 @@
 #define CAL_ONOFF  1 /* switch the bridge on/off */
 #define CAL_ON     2
 #define CAL_OFF    3
+#define CAL_SEARCH 4 /* open a search window (CAL_SEARCH_MINUTES) */
+#define CAL_REST   5 /* close the search window now */

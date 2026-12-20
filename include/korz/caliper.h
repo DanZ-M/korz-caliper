@@ -9,6 +9,7 @@ enum korz_caliper_state {
 	KORZ_CALIPER_SEARCHING, /* waiting for the device to advertise */
 	KORZ_CALIPER_SETUP,     /* connected, pairing / reading its HID description */
 	KORZ_CALIPER_READY,     /* readings arrive */
+	KORZ_CALIPER_RESTING,   /* not connected and not searching (search window closed) */
 };
 
 /* Raised (on the system work queue) when korz_caliper_state() or korz_caliper_is_enabled() changes:
@@ -22,6 +23,11 @@ ZMK_EVENT_DECLARE(korz_caliper_changed);
 
 enum korz_caliper_state korz_caliper_state(void);
 bool korz_caliper_is_paired(void);
+
+/* Open a search window (CAL_SEARCH_MINUTES) for the caliper; restarts it if one is open. */
+void korz_caliper_search(void);
+/* Close the search window now: stop looking. A connected caliper stays connected. */
+void korz_caliper_rest(void);
 
 /* Forget the paired device; the next one that advertises and matches the filter is taken. */
 void korz_caliper_forget(void);

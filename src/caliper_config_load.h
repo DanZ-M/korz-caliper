@@ -24,6 +24,12 @@
 #ifndef CAL_START_DELAY_MS
 #define CAL_START_DELAY_MS 2000
 #endif
+#ifndef CAL_SEARCH_MINUTES
+#define CAL_SEARCH_MINUTES 5
+#endif
+#ifndef CAL_SEARCH_AT_BOOT
+#define CAL_SEARCH_AT_BOOT 1
+#endif
 #ifndef CAL_MAX_REPORTS
 #define CAL_MAX_REPORTS 8
 #endif
@@ -37,6 +43,12 @@
 #define CAL_REMAP {ENTER, TAB}, {SPACE, CAL_DROP}
 #endif
 
+#if CAL_SEARCH_MINUTES < 0 || CAL_SEARCH_MINUTES > 1440
+#error "caliper_config.h: CAL_SEARCH_MINUTES must be 0..1440"
+#endif
+#if CAL_SEARCH_AT_BOOT < 0 || CAL_SEARCH_AT_BOOT > 1
+#error "caliper_config.h: CAL_SEARCH_AT_BOOT must be 0 or 1"
+#endif
 #if CAL_MAX_REPORTS < 1 || CAL_MAX_REPORTS > 16
 #error "caliper_config.h: CAL_MAX_REPORTS must be 1..16"
 #endif
