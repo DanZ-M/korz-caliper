@@ -55,6 +55,12 @@
 #define CAL_SEARCH_MINUTES    5    /* 0 = never rest, search all the time (as before); 1 - 1440 */
 #define CAL_SEARCH_AT_BOOT    1    /* 1 = open a window after power-on, 0 = wait for the key    */
 
+/* HUNTING: a short, harder search, started by the connection manager when you select a Bluetooth
+ * profile that is linked to the caliper (see conn_config.h). The scanner listens longer. The
+ * window can be at most the interval; equal values listen all the time (uses more power).   */
+#define CAL_HUNT_SCAN_INTERVAL_MS 60 /* 3 - 10240 */
+#define CAL_HUNT_SCAN_WINDOW_MS   50 /* 3 - interval */
+
 
 /* ===========================================================================
  * 3. KEY CHANGES

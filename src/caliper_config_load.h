@@ -30,6 +30,12 @@
 #ifndef CAL_SEARCH_AT_BOOT
 #define CAL_SEARCH_AT_BOOT 1
 #endif
+#ifndef CAL_HUNT_SCAN_INTERVAL_MS
+#define CAL_HUNT_SCAN_INTERVAL_MS 60
+#endif
+#ifndef CAL_HUNT_SCAN_WINDOW_MS
+#define CAL_HUNT_SCAN_WINDOW_MS 50
+#endif
 #ifndef CAL_MAX_REPORTS
 #define CAL_MAX_REPORTS 8
 #endif
@@ -48,6 +54,12 @@
 #endif
 #if CAL_SEARCH_AT_BOOT < 0 || CAL_SEARCH_AT_BOOT > 1
 #error "caliper_config.h: CAL_SEARCH_AT_BOOT must be 0 or 1"
+#endif
+#if CAL_HUNT_SCAN_INTERVAL_MS < 3 || CAL_HUNT_SCAN_INTERVAL_MS > 10240
+#error "caliper_config.h: CAL_HUNT_SCAN_INTERVAL_MS must be 3..10240"
+#endif
+#if CAL_HUNT_SCAN_WINDOW_MS < 3 || CAL_HUNT_SCAN_WINDOW_MS > CAL_HUNT_SCAN_INTERVAL_MS
+#error "caliper_config.h: CAL_HUNT_SCAN_WINDOW_MS must be 3..CAL_HUNT_SCAN_INTERVAL_MS"
 #endif
 #if CAL_MAX_REPORTS < 1 || CAL_MAX_REPORTS > 16
 #error "caliper_config.h: CAL_MAX_REPORTS must be 1..16"

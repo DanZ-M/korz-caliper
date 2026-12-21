@@ -26,6 +26,8 @@ bool korz_caliper_is_paired(void);
 
 /* Open a search window (CAL_SEARCH_MINUTES) for the caliper; restarts it if one is open. */
 void korz_caliper_search(void);
+/* Search harder for `seconds`, also when the search window is closed. Ends when the caliper connects. */
+void korz_caliper_hunt(uint32_t seconds);
 /* Close the search window now: stop looking. A connected caliper stays connected. */
 void korz_caliper_rest(void);
 

@@ -35,6 +35,8 @@ static bool started;            /* CAL_START_DELAY_MS has passed */
 static struct bt_conn *cal_conn; /* our link (also while it is being created) */
 static bool connecting;          /* bt_conn_le_create sent, waiting for the result */
 static bool ready;               /* reports are coming */
+static bool hunting;             /* a hunt is on: harder scan, even with the window closed */
+static bool scanning_hunt;       /* ... with the hunt parameters */
 static bool window_open = (CAL_SEARCH_MINUTES == 0); /* a search window is open (always, with 0) */
 
 static bool have_bond;
@@ -60,6 +62,8 @@ static void apply_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(apply_work, apply_fn);
 static void window_end_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(window_work, window_end_fn);
+static void hunt_end_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(hunt_work, hunt_end_fn);
 
 ZMK_EVENT_IMPL(korz_caliper_changed);
 
@@ -96,7 +100,7 @@ enum korz_caliper_state korz_caliper_state(void)
 	if (cal_conn != NULL && !connecting) {
 		return KORZ_CALIPER_SETUP;
 	}
-	if (!window_open) {
+	if (!window_open && !hunting) {
 		return KORZ_CALIPER_RESTING;
 	}
 	return KORZ_CALIPER_SEARCHING;
@@ -111,7 +115,7 @@ bool korz_caliper_is_enabled(void) { return enabled; }
 
 static bool we_want_scan(void)
 {
-	return enabled && started && cal_conn == NULL && window_open;
+	return enabled && started && cal_conn == NULL && (window_open || hunting);
 }
 
 static void scan_stop_locked(void)
@@ -142,7 +146,9 @@ static int apply_locked(void)
 		scan_stop_locked();
 		return 0;
 	}
-	if (scanning && scanning_zmk == for_zmk && scanning_us == for_us) {
+	bool hunt = for_us && hunting;
+
+	if (scanning && scanning_zmk == for_zmk && scanning_us == for_us && scanning_hunt == hunt) {
 		return 0; /* already running with the right parameters */
 	}
 
@@ -154,6 +160,10 @@ static int apply_locked(void)
 		p.type = BT_LE_SCAN_TYPE_ACTIVE; /* ZMK ignores scan responses, so this is safe */
 		p.options &= ~BT_LE_SCAN_OPT_FILTER_DUPLICATE;
 	}
+	if (hunt) {
+		p.interval = MS_TO_SCAN_UNITS(CAL_HUNT_SCAN_INTERVAL_MS);
+		p.window = MS_TO_SCAN_UNITS(CAL_HUNT_SCAN_WINDOW_MS);
+	}
 	int err = __real_bt_le_scan_start(&p, scan_cb);
 
 	if (err && err != -EALREADY) {
@@ -164,6 +174,7 @@ static int apply_locked(void)
 	scanning = true;
 	scanning_zmk = for_zmk;
 	scanning_us = for_us;
+	scanning_hunt = hunt;
 	return 0;
 }
 
@@ -392,7 +403,7 @@ static void cal_check_adv(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 /* every 30 s while searching: one line that says what the scanner sees */
 static void status_fn(struct k_work *work)
 {
-	if (enabled && started && cal_conn == NULL && window_open) {
+	if (enabled && started && cal_conn == NULL && (window_open || hunting)) {
 		LOG_INF("caliper: searching for %s; scanner %s; last 30 s: %u adverts, %u from HID "
 			"devices%s%s",
 			have_bond ? "the paired device" : "a new HID device",
@@ -570,6 +581,29 @@ static void window_end_fn(struct k_work *work)
 	window_open = false;
 	LOG_INF("caliper: search window closed, resting");
 	k_mutex_unlock(&lock);
+	k_work_reschedule(&apply_work, K_NO_WAIT);
+}
+
+static void hunt_end_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	k_mutex_lock(&lock, K_FOREVER);
+	hunting = false;
+	LOG_INF("caliper: hunt over");
+	k_mutex_unlock(&lock);
+	k_work_reschedule(&apply_work, K_NO_WAIT);
+}
+
+void korz_caliper_hunt(uint32_t seconds)
+{
+	if (seconds == 0) {
+		return;
+	}
+	k_mutex_lock(&lock, K_FOREVER);
+	hunting = true;
+	LOG_INF("caliper: hunting for %u s", (unsigned int)seconds);
+	k_mutex_unlock(&lock);
+	k_work_reschedule(&hunt_work, K_SECONDS(seconds));
 	k_work_reschedule(&apply_work, K_NO_WAIT);
 }
 

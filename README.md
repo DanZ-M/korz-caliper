@@ -106,3 +106,9 @@ searches all the time, as before. Forgetting the device (`&cal CAL_FORGET`) and 
 (`&cal CAL_ON`) also open a window.
 
 Add the keys where you want them, for example on the macro layer: `&cal CAL_SEARCH` and `&cal CAL_REST`.
+
+## Hunting
+
+`korz_caliper_hunt(seconds)` (called by the korz-conn module when a profile linked to the caliper is
+selected) scans harder (`CAL_HUNT_SCAN_INTERVAL_MS` / `CAL_HUNT_SCAN_WINDOW_MS`) for that time, also
+when the search window is closed.
