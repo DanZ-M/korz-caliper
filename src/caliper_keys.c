@@ -102,7 +102,7 @@ int cal_keys_parse_map(uint8_t slot, const uint8_t *d, uint16_t len)
 	bool has_usage = false;
 	struct layout *cur; /* layouts also track the running bit offset of non-keyboard ids */
 
-	cal_keys_layout_reset();
+	cal_keys_layout_reset(slot);
 	cur = layout_for(slot, 0, true);
 
 	for (uint16_t i = 0; i < len;) {
