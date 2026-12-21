@@ -46,15 +46,17 @@ struct layout {
 };
 
 /* written by the HID setup (system work queue), read by report processing (same queue) */
-static struct layout layouts[MAX_LAYOUTS];
+static struct layout layouts_all[CAL_SLOTS][MAX_LAYOUTS];
 
-void cal_keys_layout_reset(void)
+void cal_keys_layout_reset(uint8_t slot)
 {
-	memset(layouts, 0, sizeof(layouts));
+	memset(layouts_all[slot], 0, sizeof(layouts_all[slot]));
 }
 
-static struct layout *layout_for(uint8_t id, bool create)
+static struct layout *layout_for(uint8_t slot, uint8_t id, bool create)
 {
+	struct layout *layouts = layouts_all[slot];
+
 	for (int i = 0; i < MAX_LAYOUTS; i++) {
 		if (layouts[i].used && layouts[i].id == id) {
 			return &layouts[i];
@@ -82,8 +84,10 @@ static void add_field(struct layout *l, struct field f)
 
 /* Minimal HID report descriptor walk. Only what keyboards use is understood; everything else
  * just moves the bit position on. Returns the number of report ids with keyboard keys. */
-int cal_keys_parse_map(const uint8_t *d, uint16_t len)
+int cal_keys_parse_map(uint8_t slot, const uint8_t *d, uint16_t len)
 {
+	struct layout *layouts = layouts_all[slot];
+
 	struct globals {
 		uint32_t page;
 		uint32_t size;
@@ -99,7 +103,7 @@ int cal_keys_parse_map(const uint8_t *d, uint16_t len)
 	struct layout *cur; /* layouts also track the running bit offset of non-keyboard ids */
 
 	cal_keys_layout_reset();
-	cur = layout_for(0, true);
+	cur = layout_for(slot, 0, true);
 
 	for (uint16_t i = 0; i < len;) {
 		uint8_t b = d[i++];
@@ -136,7 +140,7 @@ int cal_keys_parse_map(const uint8_t *d, uint16_t len)
 		case 0x94: g.count = v; break;
 		case 0x84:
 			rid = v;
-			cur = layout_for(rid, true);
+			cur = layout_for(slot, rid, true);
 			break;
 		case 0xA4:
 			if (sp < (int)ARRAY_SIZE(stack)) {
@@ -209,7 +213,8 @@ int cal_keys_parse_map(const uint8_t *d, uint16_t len)
 		}
 		if (layouts[i].used) {
 			n++;
-			LOG_INF("caliper: keyboard report id %d, %d field(s)", layouts[i].id,
+			LOG_INF("%s: keyboard report id %d, %d field(s)", korz_caliper_slot_name(slot),
+				layouts[i].id,
 				layouts[i].nfields);
 		}
 	}
@@ -275,8 +280,14 @@ static uint8_t keypad_to_digit(uint8_t u)
 }
 
 /* Usage from the device -> encoded ZMK key to send (0 = nothing). */
-static uint32_t map_usage(uint8_t u)
+static const bool slot_keyfix[] = {CAL_SLOT_0_KEYFIX, CAL_SLOT_1_KEYFIX, CAL_SLOT_2_KEYFIX,
+				   CAL_SLOT_3_KEYFIX};
+
+static uint32_t map_usage(uint8_t slot, uint8_t u)
 {
+	if (!slot_keyfix[slot]) {
+		return ZMK_HID_USAGE(HID_USAGE_KEY, u); /* this device's keys go through unchanged */
+	}
 	if (CAL_KEYPAD_TO_DIGITS) {
 		u = keypad_to_digit(u);
 	}
@@ -296,6 +307,7 @@ static uint32_t map_usage(uint8_t u)
  * ------------------------------------------------------------------------------------------- */
 
 struct cal_report {
+	uint8_t slot;
 	uint8_t id;
 	uint8_t len;
 	uint8_t data[30];
@@ -303,26 +315,39 @@ struct cal_report {
 
 K_MSGQ_DEFINE(cal_report_q, sizeof(struct cal_report), 16, 4);
 
-static uint8_t held[MAX_KEYS];
-static bool held_typed[MAX_KEYS]; /* false: taken by the reading handler, not typed */
-static uint8_t nheld;
-static atomic_t release_all_req;
+/* what is held down, per device slot */
+struct held_state {
+	uint8_t held[MAX_KEYS];
+	bool typed[MAX_KEYS]; /* false: taken by the reading handler, not typed */
+	uint8_t n;
+	char reading[24];
+	uint8_t reading_len;
+};
+
+static struct held_state hs[CAL_SLOTS];
+static atomic_t release_all_req; /* bit per slot */
+
+/* slots whose keys become readings when a handler is set (CAL_SLOT_n_READING) */
+static const bool slot_reading[] = {CAL_SLOT_0_READING, CAL_SLOT_1_READING, CAL_SLOT_2_READING,
+				    CAL_SLOT_3_READING};
 
 /* ---- readings for another module ---- */
 
 static korz_caliper_reading_handler_t reading_handler;
-static char reading[24];
-static uint8_t reading_len;
 
 void korz_caliper_set_reading_handler(korz_caliper_reading_handler_t handler)
 {
 	reading_handler = handler;
-	reading_len = 0;
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		hs[i].reading_len = 0;
+	}
 }
 
-/* one key of a reading (raw usage from the device); true when the reading is complete */
-static void reading_key(uint8_t u)
+/* one key of a reading (raw usage from the device) */
+static void reading_key(uint8_t slot, uint8_t u)
 {
+	struct held_state *st = &hs[slot];
+
 	u = keypad_to_digit(u);
 
 	char c = 0;
@@ -338,22 +363,23 @@ static void reading_key(uint8_t u)
 	} else if (u == HID_USAGE_KEY_KEYBOARD_MINUS_AND_UNDERSCORE) {
 		c = '-';
 	} else if (u == HID_USAGE_KEY_KEYBOARD_RETURN_ENTER || u == HID_USAGE_KEY_KEYBOARD_TAB) {
-		if (reading_len > 0 && reading_handler != NULL) {
-			reading[reading_len] = '\0';
-			LOG_INF("caliper: reading '%s' to the handler", reading);
-			reading_handler(reading);
+		if (st->reading_len > 0 && reading_handler != NULL) {
+			st->reading[st->reading_len] = '\0';
+			LOG_INF("%s: reading '%s' to the handler", korz_caliper_slot_name(slot),
+				st->reading);
+			reading_handler(st->reading);
 		}
-		reading_len = 0;
+		st->reading_len = 0;
 		return;
 	}
-	if (c != 0 && reading_len < sizeof(reading) - 1) {
-		reading[reading_len++] = c;
+	if (c != 0 && st->reading_len < sizeof(st->reading) - 1) {
+		st->reading[st->reading_len++] = c;
 	}
 }
 
-static void send(uint8_t usage, bool pressed)
+static void send(uint8_t slot, uint8_t usage, bool pressed)
 {
-	uint32_t enc = map_usage(usage);
+	uint32_t enc = map_usage(slot, usage);
 
 	if (enc == CAL_DROP) {
 		return;
@@ -361,15 +387,17 @@ static void send(uint8_t usage, bool pressed)
 	raise_zmk_keycode_state_changed_from_encoded(enc, pressed, k_uptime_get());
 }
 
-static void release_all(void)
+static void release_all(uint8_t slot)
 {
-	for (int i = 0; i < nheld; i++) {
-		if (held_typed[i]) {
-			send(held[i], false);
+	struct held_state *st = &hs[slot];
+
+	for (int i = 0; i < st->n; i++) {
+		if (st->typed[i]) {
+			send(slot, st->held[i], false);
 		}
 	}
-	nheld = 0;
-	reading_len = 0;
+	st->n = 0;
+	st->reading_len = 0;
 }
 
 static bool in_set(const uint8_t *set, int n, uint8_t u)
@@ -384,11 +412,12 @@ static bool in_set(const uint8_t *set, int n, uint8_t u)
 
 static void process(const struct cal_report *rep)
 {
-	const struct layout *l = layout_for(rep->id, false);
+	struct held_state *st = &hs[rep->slot];
+	const struct layout *l = layout_for(rep->slot, rep->id, false);
 
 	if (l == NULL) {
 		if (rep->len != 8) {
-			LOG_DBG("caliper: report id %d (%d bytes) ignored", rep->id, rep->len);
+			LOG_DBG("slot %d: report id %d (%d bytes) ignored", rep->slot, rep->id, rep->len);
 			return;
 		}
 		l = &boot_layout; /* no usable report map: assume the standard keyboard report */
@@ -430,30 +459,30 @@ static void process(const struct cal_report *rep)
 	}
 
 	/* releases first, then presses, in report order */
-	for (int i = 0; i < nheld;) {
-		if (!in_set(now, n, held[i])) {
-			if (held_typed[i]) {
-				send(held[i], false);
+	for (int i = 0; i < st->n;) {
+		if (!in_set(now, n, st->held[i])) {
+			if (st->typed[i]) {
+				send(rep->slot, st->held[i], false);
 			}
-			nheld--;
-			held[i] = held[nheld];
-			held_typed[i] = held_typed[nheld];
+			st->n--;
+			st->held[i] = st->held[st->n];
+			st->typed[i] = st->typed[st->n];
 		} else {
 			i++;
 		}
 	}
 	for (int i = 0; i < n; i++) {
-		if (!in_set(held, nheld, now[i]) && nheld < MAX_KEYS) {
+		if (!in_set(st->held, st->n, now[i]) && st->n < MAX_KEYS) {
 			/* decided at press time, so a key is released the way it was pressed */
-			bool typed = reading_handler == NULL;
+			bool typed = reading_handler == NULL || !slot_reading[rep->slot];
 
-			held[nheld] = now[i];
-			held_typed[nheld] = typed;
-			nheld++;
+			st->held[st->n] = now[i];
+			st->typed[st->n] = typed;
+			st->n++;
 			if (typed) {
-				send(now[i], true);
+				send(rep->slot, now[i], true);
 			} else {
-				reading_key(now[i]);
+				reading_key(rep->slot, now[i]);
 			}
 		}
 	}
@@ -463,9 +492,15 @@ static void report_work_fn(struct k_work *work)
 {
 	struct cal_report rep;
 
-	if (atomic_clear(&release_all_req)) {
+	atomic_val_t rel = atomic_clear(&release_all_req);
+
+	if (rel) {
 		k_msgq_purge(&cal_report_q);
-		release_all();
+		for (int i = 0; i < CAL_SLOTS; i++) {
+			if (rel & BIT(i)) {
+				release_all(i);
+			}
+		}
 		return;
 	}
 	while (k_msgq_get(&cal_report_q, &rep, K_NO_WAIT) == 0) {
@@ -475,19 +510,19 @@ static void report_work_fn(struct k_work *work)
 
 static K_WORK_DEFINE(report_work, report_work_fn);
 
-void cal_keys_report(uint8_t report_id, const uint8_t *data, uint16_t len)
+void cal_keys_report(uint8_t slot, uint8_t report_id, const uint8_t *data, uint16_t len)
 {
-	struct cal_report rep = {.id = report_id, .len = MIN(len, sizeof(rep.data))};
+	struct cal_report rep = {.slot = slot, .id = report_id, .len = MIN(len, sizeof(rep.data))};
 
 	memcpy(rep.data, data, rep.len);
 	if (k_msgq_put(&cal_report_q, &rep, K_NO_WAIT) != 0) {
-		LOG_WRN("caliper: report queue full, report dropped");
+		LOG_WRN("%s: report queue full, report dropped", korz_caliper_slot_name(slot));
 	}
 	k_work_submit(&report_work);
 }
 
-void cal_keys_release_all(void)
+void cal_keys_release_all(uint8_t slot)
 {
-	atomic_set(&release_all_req, 1);
+	atomic_or(&release_all_req, BIT(slot));
 	k_work_submit(&report_work);
 }

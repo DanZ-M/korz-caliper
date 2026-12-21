@@ -11,24 +11,30 @@
 
 static int on_cal_pressed(struct zmk_behavior_binding *binding,
                           struct zmk_behavior_binding_event event) {
-    switch (binding->param1) {
+    uint8_t cmd = binding->param1 & 0xFF;
+    uint8_t slot = (binding->param1 >> 8) & 0xFF;
+
+    if (slot >= korz_caliper_slot_count()) {
+        return -EINVAL;
+    }
+    switch (cmd) {
     case CAL_FORGET:
-        korz_caliper_forget();
+        korz_caliper_slot_forget(slot);
         break;
     case CAL_ONOFF:
-        korz_caliper_set_enabled(!korz_caliper_is_enabled());
+        korz_caliper_slot_set_enabled(slot, !korz_caliper_slot_is_enabled(slot));
         break;
     case CAL_ON:
-        korz_caliper_set_enabled(true);
+        korz_caliper_slot_set_enabled(slot, true);
         break;
     case CAL_OFF:
-        korz_caliper_set_enabled(false);
+        korz_caliper_slot_set_enabled(slot, false);
         break;
     case CAL_SEARCH:
-        korz_caliper_search();
+        korz_caliper_slot_search(slot);
         break;
     case CAL_REST:
-        korz_caliper_rest();
+        korz_caliper_slot_rest(slot);
         break;
     default:
         return -ENOTSUP;

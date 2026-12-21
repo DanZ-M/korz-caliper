@@ -10,6 +10,7 @@
  *
  * CONTENTS
  *   1. Which device        how a new device is recognised (first pairing)
+ *   1b. Device slots       caliper, numpad, ... each with its own pairing
  *   2. Searching           how often the dongle looks for it
  *   3. Key changes         Enter -> Tab, drop Space, ...
  *   4. Buffers             limits for what is read from the device (rarely changed)
@@ -34,6 +35,48 @@
                                     advertising packet; leave "" if pairing never happens)   */
 #define CAL_PAIR_MIN_RSSI   -70  /* first pairing only: ignore devices weaker than this (dBm).
                                     -70 = roughly within a metre or two. -127 = no limit.    */
+
+
+/* ===========================================================================
+ * 1b. DEVICE SLOTS
+ * Up to 4 devices at once, each in its own slot with its own pairing: slot 0 is the caliper,
+ * the others can be a numpad, a second caliper, ... Keys for a slot other than 0 name the slot:
+ *   &cal CAL_SLOT(1, CAL_SEARCH)     &cal CAL_SLOT(1, CAL_FORGET)     &cal CAL_SLOT(1, CAL_REST)
+ * (with no CAL_SLOT the key is for slot 0, so existing keys do not change).
+ * To pair a device: open ITS slot's search (or forget it), then put the device in pairing mode.
+ * Pair one device at a time: a new device goes to the first searching slot whose name filter fits.
+ * At power-on only paired slots (and slot 0) look for their device; the others wait for the key.
+ *
+ *   CAL_SLOTS            how many slots are used, 1 - 4 (a smaller number saves RAM)
+ *   CAL_SLOT_n_NAME      the name used in the log (and later on the connections screen)
+ *   CAL_SLOT_n_PREFIX    only devices whose name starts with this are taken for the slot; "" = any.
+ *                        Slot 0 uses CAL_NAME_PREFIX above.
+ *   CAL_SLOT_n_KEYFIX    1 = this device's keys go through section 3 (keypad to digits, CAL_REMAP),
+ *                        0 = they go to the computer as they are (use for a numpad)
+ *   CAL_SLOT_n_READING   1 = this device's keys can go to the calculator as a reading
+ * =========================================================================== */
+
+#define CAL_SLOTS            3
+
+#define CAL_SLOT_0_NAME      "CALIPER"
+#define CAL_SLOT_0_PREFIX    CAL_NAME_PREFIX
+#define CAL_SLOT_0_KEYFIX    1
+#define CAL_SLOT_0_READING   1
+
+#define CAL_SLOT_1_NAME      "NUMPAD"
+#define CAL_SLOT_1_PREFIX    ""
+#define CAL_SLOT_1_KEYFIX    0
+#define CAL_SLOT_1_READING   0
+
+#define CAL_SLOT_2_NAME      "DEVICE 3"
+#define CAL_SLOT_2_PREFIX    ""
+#define CAL_SLOT_2_KEYFIX    0
+#define CAL_SLOT_2_READING   0
+
+#define CAL_SLOT_3_NAME      "DEVICE 4"
+#define CAL_SLOT_3_PREFIX    ""
+#define CAL_SLOT_3_KEYFIX    0
+#define CAL_SLOT_3_READING   0
 
 
 /* ===========================================================================

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <zmk/event_manager.h>
 
 enum korz_caliper_state {
@@ -18,6 +19,7 @@ enum korz_caliper_state {
 struct korz_caliper_changed {
 	enum korz_caliper_state state;
 	bool enabled;
+	uint8_t slot; /* which device slot changed; the functions without "slot" below are slot 0 */
 };
 
 ZMK_EVENT_DECLARE(korz_caliper_changed);
@@ -46,3 +48,18 @@ bool korz_caliper_is_enabled(void);
  */
 typedef void (*korz_caliper_reading_handler_t)(const char *text);
 void korz_caliper_set_reading_handler(korz_caliper_reading_handler_t handler);
+
+/*
+ * Device slots: the same, for any slot (0 .. korz_caliper_slot_count() - 1). The functions above
+ * are slot 0, the caliper. Each slot has its own bond, name and search window.
+ */
+uint8_t korz_caliper_slot_count(void);
+const char *korz_caliper_slot_name(uint8_t slot); /* CAL_SLOT_n_NAME */
+enum korz_caliper_state korz_caliper_slot_state(uint8_t slot);
+bool korz_caliper_slot_is_paired(uint8_t slot);
+bool korz_caliper_slot_is_enabled(uint8_t slot);
+void korz_caliper_slot_set_enabled(uint8_t slot, bool on);
+void korz_caliper_slot_search(uint8_t slot);
+void korz_caliper_slot_hunt(uint8_t slot, uint32_t seconds);
+void korz_caliper_slot_rest(uint8_t slot);
+void korz_caliper_slot_forget(uint8_t slot);

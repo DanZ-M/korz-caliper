@@ -1,10 +1,11 @@
 /*
- * korz-caliper: finds, connects, pairs and remembers the Bluetooth device (caliper).
+ * korz-caliper: finds, connects, pairs and remembers Bluetooth HID devices (device slots: the
+ * caliper, a numpad, ...).
  *
- * One radio scanner, two users: ZMK's split central scans for the halves, this module scans for
- * the caliper. ZMK's calls to bt_le_scan_start/stop are wrapped (see CMakeLists.txt) so that one
- * scan serves both, every advertisement goes to ZMK first, and a stop is real when either side
- * needs to open a connection (the radio cannot scan and connect at the same time).
+ * One radio scanner, many users: ZMK's split central scans for the halves, this module scans for
+ * the devices of its slots. ZMK's calls to bt_le_scan_start/stop are wrapped (see CMakeLists.txt)
+ * so that one scan serves all, every advertisement goes to ZMK first, and a stop is real when
+ * either side needs to open a connection (the radio cannot scan and connect at the same time).
  */
 #include <zephyr/kernel.h>
 #include <zephyr/init.h>
@@ -15,6 +16,7 @@
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/logging/log.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "caliper_internal.h"
@@ -25,29 +27,41 @@ LOG_MODULE_REGISTER(korz_caliper, CONFIG_KORZ_CALIPER_LOG_LEVEL);
 #define MS_TO_SCAN_UNITS(ms) ((ms) * 8 / 5) /* 0.625 ms units */
 
 /* ---------------------------------------------------------------------------------------------
- * State
+ * Slots
  * ------------------------------------------------------------------------------------------- */
 
+struct slot {
+	bool enabled;
+	bool window_open; /* a search window is open (always, with CAL_SEARCH_MINUTES 0) */
+	bool hunting;     /* a hunt is on: harder scan, even with the window closed */
+	bool connecting;  /* bt_conn_le_create sent, waiting for the result */
+	bool ready;       /* reports are coming */
+	bool have_bond;
+	bt_addr_le_t bond;
+	struct bt_conn *conn; /* the link (also while it is being created) */
+	struct k_work_delayable window_work;
+	struct k_work_delayable hunt_work;
+};
+
+static struct slot sl[CAL_SLOTS] = {
+	[0 ... CAL_SLOTS - 1] = {.enabled = true, .window_open = (CAL_SEARCH_MINUTES == 0)},
+};
+
+static const char *const slot_names[] = {CAL_SLOT_0_NAME, CAL_SLOT_1_NAME, CAL_SLOT_2_NAME,
+					 CAL_SLOT_3_NAME};
+static const char *const slot_prefix[] = {CAL_SLOT_0_PREFIX, CAL_SLOT_1_PREFIX,
+					  CAL_SLOT_2_PREFIX, CAL_SLOT_3_PREFIX};
+
 static K_MUTEX_DEFINE(lock);
-
-static bool enabled = true;
-static bool started;            /* CAL_START_DELAY_MS has passed */
-static struct bt_conn *cal_conn; /* our link (also while it is being created) */
-static bool connecting;          /* bt_conn_le_create sent, waiting for the result */
-static bool ready;               /* reports are coming */
-static bool hunting;             /* a hunt is on: harder scan, even with the window closed */
-static bool scanning_hunt;       /* ... with the hunt parameters */
-static bool window_open = (CAL_SEARCH_MINUTES == 0); /* a search window is open (always, with 0) */
-
-static bool have_bond;
-static bt_addr_le_t bond_addr;
+static bool started; /* CAL_START_DELAY_MS has passed */
 
 /* scanner sharing */
 static bt_le_scan_cb_t *zmk_cb; /* non-NULL: ZMK's split central wants a scan */
 static struct bt_le_scan_param zmk_param;
 static bool scanning;      /* the real scanner is running */
 static bool scanning_zmk;  /* ... with ZMK's parameters */
-static bool scanning_us;   /* ... active, for the caliper */
+static bool scanning_us;   /* ... active, for the devices */
+static bool scanning_hunt; /* ... with the hunt parameters */
 
 /* Active: many devices send their name and HID service only in the scan response. */
 static const struct bt_le_scan_param cal_param = {
@@ -61,65 +75,140 @@ static const struct bt_le_scan_param cal_param = {
 static void apply_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(apply_work, apply_fn);
 static void window_end_fn(struct k_work *work);
-static K_WORK_DELAYABLE_DEFINE(window_work, window_end_fn);
 static void hunt_end_fn(struct k_work *work);
-static K_WORK_DELAYABLE_DEFINE(hunt_work, hunt_end_fn);
 
 ZMK_EVENT_IMPL(korz_caliper_changed);
 
-/* tell displays and lights when what they show has changed (state or on/off) */
-static void notify(void)
-{
-	static int last_state = -1;
-	static int last_enabled = -1;
-	enum korz_caliper_state st = korz_caliper_state();
+static int slot_index(const struct slot *s) { return s - sl; }
 
-	if ((int)st == last_state && (int)enabled == last_enabled) {
-		return;
-	}
-	last_state = st;
-	last_enabled = enabled;
-	raise_korz_caliper_changed((struct korz_caliper_changed){.state = st, .enabled = enabled});
+static const char *sname(const struct slot *s) { return slot_names[slot_index(s)]; }
+
+const char *korz_caliper_slot_name(uint8_t slot)
+{
+	return slot < CAL_SLOTS ? slot_names[slot] : "?";
 }
 
-int __real_bt_le_scan_start(const struct bt_le_scan_param *param, bt_le_scan_cb_t cb);
-int __real_bt_le_scan_stop(void);
+uint8_t korz_caliper_slot_count(void) { return CAL_SLOTS; }
+
+/* The slot that owns a connection, NULL for any other link (halves, the computer). */
+static struct slot *slot_of_conn(const struct bt_conn *conn)
+{
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (sl[i].conn != NULL && sl[i].conn == conn) {
+			return &sl[i];
+		}
+	}
+	return NULL;
+}
+
+static bool slot_wants(const struct slot *s)
+{
+	return s->enabled && started && s->conn == NULL && (s->window_open || s->hunting);
+}
+
+static bool any_wants(void)
+{
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (slot_wants(&sl[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool any_hunting(void)
+{
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (slot_wants(&sl[i]) && sl[i].hunting) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool any_connecting(void)
+{
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (sl[i].connecting) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /* ---------------------------------------------------------------------------------------------
  * Public state
  * ------------------------------------------------------------------------------------------- */
 
-enum korz_caliper_state korz_caliper_state(void)
+static enum korz_caliper_state state_of(const struct slot *s)
 {
-	if (!enabled) {
+	if (!s->enabled) {
 		return KORZ_CALIPER_OFF;
 	}
-	if (ready) {
+	if (s->ready) {
 		return KORZ_CALIPER_READY;
 	}
-	if (cal_conn != NULL && !connecting) {
+	if (s->conn != NULL && !s->connecting) {
 		return KORZ_CALIPER_SETUP;
 	}
-	if (hunting) {
+	if (s->hunting) {
 		return KORZ_CALIPER_HUNTING;
 	}
-	if (!window_open) {
+	if (!s->window_open) {
 		return KORZ_CALIPER_RESTING;
 	}
 	return KORZ_CALIPER_SEARCHING;
 }
 
-bool korz_caliper_is_paired(void) { return have_bond; }
-bool korz_caliper_is_enabled(void) { return enabled; }
+/* tell displays and lights when what they show has changed (state or on/off) */
+static void notify(const struct slot *s)
+{
+	static int last_state[CAL_SLOTS];
+	static int last_enabled[CAL_SLOTS];
+	static bool first = true;
+	int i = slot_index(s);
+	enum korz_caliper_state st = state_of(s);
+
+	if (first) {
+		for (int k = 0; k < CAL_SLOTS; k++) {
+			last_state[k] = last_enabled[k] = -1;
+		}
+		first = false;
+	}
+	if ((int)st == last_state[i] && (int)s->enabled == last_enabled[i]) {
+		return;
+	}
+	last_state[i] = st;
+	last_enabled[i] = s->enabled;
+	raise_korz_caliper_changed(
+		(struct korz_caliper_changed){.state = st, .enabled = s->enabled, .slot = i});
+}
+
+static void notify_all(void)
+{
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		notify(&sl[i]);
+	}
+}
+
+int __real_bt_le_scan_start(const struct bt_le_scan_param *param, bt_le_scan_cb_t cb);
+int __real_bt_le_scan_stop(void);
+
+enum korz_caliper_state korz_caliper_slot_state(uint8_t slot)
+{
+	return slot < CAL_SLOTS ? state_of(&sl[slot]) : KORZ_CALIPER_OFF;
+}
+
+bool korz_caliper_slot_is_paired(uint8_t slot) { return slot < CAL_SLOTS && sl[slot].have_bond; }
+bool korz_caliper_slot_is_enabled(uint8_t slot) { return slot < CAL_SLOTS && sl[slot].enabled; }
+
+enum korz_caliper_state korz_caliper_state(void) { return korz_caliper_slot_state(0); }
+bool korz_caliper_is_paired(void) { return korz_caliper_slot_is_paired(0); }
+bool korz_caliper_is_enabled(void) { return korz_caliper_slot_is_enabled(0); }
 
 /* ---------------------------------------------------------------------------------------------
  * Scanner
  * ------------------------------------------------------------------------------------------- */
-
-static bool we_want_scan(void)
-{
-	return enabled && started && cal_conn == NULL && (window_open || hunting);
-}
 
 static void scan_stop_locked(void)
 {
@@ -136,20 +225,20 @@ static void scan_stop_locked(void)
 static void scan_cb(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 		    struct net_buf_simple *ad);
 
-/* Start, change or stop the real scanner to match what ZMK and the caliper need. */
+/* Start, change or stop the real scanner to match what ZMK and the devices need. */
 static int apply_locked(void)
 {
 	bool for_zmk = zmk_cb != NULL;
-	bool for_us = we_want_scan();
+	bool for_us = any_wants();
 
-	if (connecting) {
-		return 0; /* radio busy opening our link; on_connected() comes back here */
+	if (any_connecting()) {
+		return 0; /* radio busy opening a link; on_connected() comes back here */
 	}
 	if (!for_zmk && !for_us) {
 		scan_stop_locked();
 		return 0;
 	}
-	bool hunt = for_us && hunting;
+	bool hunt = for_us && any_hunting();
 
 	if (scanning && scanning_zmk == for_zmk && scanning_us == for_us && scanning_hunt == hunt) {
 		return 0; /* already running with the right parameters */
@@ -186,7 +275,7 @@ static void apply_fn(struct k_work *work)
 	k_mutex_lock(&lock, K_FOREVER);
 	apply_locked();
 	k_mutex_unlock(&lock);
-	notify();
+	notify_all();
 }
 
 /* ZMK's split central calls these through the linker wrap. */
@@ -212,7 +301,7 @@ int __wrap_bt_le_scan_stop(void)
 }
 
 /* ---------------------------------------------------------------------------------------------
- * Recognising the caliper
+ * Recognising the devices
  * ------------------------------------------------------------------------------------------- */
 
 struct adv_info {
@@ -257,28 +346,28 @@ static bool adv_parse(struct bt_data *data, void *user_data)
 	return true;
 }
 
-static void cal_connect(const bt_addr_le_t *addr)
+static void cal_connect(struct slot *s, const bt_addr_le_t *addr)
 {
-	char s[BT_ADDR_LE_STR_LEN];
+	char str[BT_ADDR_LE_STR_LEN];
 
 	k_mutex_lock(&lock, K_FOREVER);
-	if (connecting || cal_conn != NULL || !we_want_scan()) {
+	if (any_connecting() || s->conn != NULL || !slot_wants(s)) {
 		k_mutex_unlock(&lock);
 		return;
 	}
 
 	scan_stop_locked();
-	connecting = true;
+	s->connecting = true;
 
-	bt_addr_le_to_str(addr, s, sizeof(s));
-	LOG_INF("caliper: connecting to %s", s);
+	bt_addr_le_to_str(addr, str, sizeof(str));
+	LOG_INF("%s: connecting to %s", sname(s), str);
 
 	int err = bt_conn_le_create(addr, BT_CONN_LE_CREATE_CONN, BT_LE_CONN_PARAM_DEFAULT,
-				    &cal_conn);
+				    &s->conn);
 	if (err) {
-		LOG_WRN("caliper: connect failed (%d)", err);
-		cal_conn = NULL;
-		connecting = false;
+		LOG_WRN("%s: connect failed (%d)", sname(s), err);
+		s->conn = NULL;
+		s->connecting = false;
 		k_work_reschedule(&apply_work, K_SECONDS(1));
 	}
 	k_mutex_unlock(&lock);
@@ -322,20 +411,46 @@ static struct cand *cand_get(const bt_addr_le_t *addr)
 	return c;
 }
 
+static bool prefix_ok(int slot, const char *name)
+{
+	size_t n = strlen(slot_prefix[slot]);
+
+	return n == 0 || strncmp(name, slot_prefix[slot], n) == 0;
+}
+
 static void cal_check_adv(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 			  struct net_buf_simple *ad)
 {
 	stats.adverts++;
 
-	if (have_bond) {
-		/* the host resolves private addresses of bonded devices to their identity */
-		if ((type == BT_GAP_ADV_TYPE_ADV_IND || type == BT_GAP_ADV_TYPE_ADV_DIRECT_IND) &&
-		    bt_addr_le_eq(addr, &bond_addr)) {
-			cal_connect(addr);
+	/* a paired device comes back: the host resolves private addresses of bonded devices to
+	 * their identity */
+	bool known = false;
+
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (sl[i].have_bond && bt_addr_le_eq(addr, &sl[i].bond)) {
+			known = true;
+			if (slot_wants(&sl[i]) && (type == BT_GAP_ADV_TYPE_ADV_IND ||
+						   type == BT_GAP_ADV_TYPE_ADV_DIRECT_IND)) {
+				cal_connect(&sl[i], addr);
+			}
 		}
-		return;
+	}
+	if (known) {
+		return; /* never a new device */
 	}
 
+	/* a new device is only for a slot that has no pairing and is searching */
+	bool open_slot = false;
+
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (!sl[i].have_bond && slot_wants(&sl[i])) {
+			open_slot = true;
+		}
+	}
+	if (!open_slot) {
+		return;
+	}
 	if (type != BT_GAP_ADV_TYPE_ADV_IND && type != BT_GAP_ADV_TYPE_SCAN_RSP) {
 		return;
 	}
@@ -377,39 +492,57 @@ static void cal_check_adv(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 	stats.last_rssi = rssi;
 	strncpy(stats.last_name, c->name, sizeof(stats.last_name) - 1);
 
+	/* the first searching slot without a pairing whose name filter fits */
+	int pick = -1;
+
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (!sl[i].have_bond && slot_wants(&sl[i]) && prefix_ok(i, c->name)) {
+			pick = i;
+			break;
+		}
+	}
+
 	const char *why = NULL;
 
 	if (!c->connectable) {
 		why = "not connectable (yet)";
 	} else if (rssi < CAL_PAIR_MIN_RSSI) {
 		why = "too far (CAL_PAIR_MIN_RSSI)";
-	} else if (sizeof(CAL_NAME_PREFIX) > 1 &&
-		   strncmp(c->name, CAL_NAME_PREFIX, sizeof(CAL_NAME_PREFIX) - 1) != 0) {
-		why = "name does not match CAL_NAME_PREFIX";
+	} else if (pick < 0) {
+		why = "name does not match a searching slot's prefix (CAL_SLOT_n_PREFIX)";
 	}
 	if (why != NULL) {
 		if (!c->logged) {
-			char s[BT_ADDR_LE_STR_LEN];
+			char str[BT_ADDR_LE_STR_LEN];
 
-			bt_addr_le_to_str(addr, s, sizeof(s));
-			LOG_INF("caliper: HID device '%s' %s rssi %d skipped: %s", c->name, s, rssi,
-				why);
+			bt_addr_le_to_str(addr, str, sizeof(str));
+			LOG_INF("HID device '%s' %s rssi %d skipped: %s", c->name, str, rssi, why);
 			c->logged = true;
 		}
 		return;
 	}
 
-	LOG_INF("caliper: new HID device '%s' rssi %d", c->name, rssi);
-	cal_connect(addr);
+	LOG_INF("%s: new HID device '%s' rssi %d", sname(&sl[pick]), c->name, rssi);
+	cal_connect(&sl[pick], addr);
 }
 
 /* every 30 s while searching: one line that says what the scanner sees */
 static void status_fn(struct k_work *work)
 {
-	if (enabled && started && cal_conn == NULL && (window_open || hunting)) {
-		LOG_INF("caliper: searching for %s; scanner %s; last 30 s: %u adverts, %u from HID "
+	char who[64] = "";
+	size_t n = 0;
+
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (slot_wants(&sl[i]) && n < sizeof(who) - 16) {
+			n += snprintf(who + n, sizeof(who) - n, "%s%s%s", n ? ", " : "",
+				      slot_names[i], sl[i].have_bond ? "" : " (new)");
+			n = MIN(n, sizeof(who) - 1);
+		}
+	}
+	if (n > 0) {
+		LOG_INF("searching for %s; scanner %s; last 30 s: %u adverts, %u from HID "
 			"devices%s%s",
-			have_bond ? "the paired device" : "a new HID device",
+			who,
 			scanning ? (scanning_zmk ? "on (shared with halves)" : "on") : "OFF",
 			stats.adverts, stats.hid, stats.any_hid ? ", last: " : "",
 			stats.any_hid ? stats.last_name : "");
@@ -437,59 +570,63 @@ static void scan_cb(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 		}
 	}
 
-	if (we_want_scan() && !connecting) {
+	if (any_wants() && !any_connecting()) {
 		cal_check_adv(addr, rssi, type, ad);
 	}
 }
 
 /* ---------------------------------------------------------------------------------------------
- * Connection events (called for every link; only ours is handled)
+ * Connection events (called for every link; only the slots' are handled)
  * ------------------------------------------------------------------------------------------- */
 
 static void on_connected(struct bt_conn *conn, uint8_t err)
 {
-	/* any new link (a half, the computer, ours): the radio is free again, rescan if needed */
+	/* any new link (a half, the computer, a device): the radio is free again, rescan if needed */
 	k_work_reschedule(&apply_work, K_MSEC(200));
 
 	k_mutex_lock(&lock, K_FOREVER);
-	if (conn != cal_conn) {
+	struct slot *s = slot_of_conn(conn);
+
+	if (s == NULL) {
 		k_mutex_unlock(&lock);
 		return;
 	}
-	connecting = false;
+	s->connecting = false;
 
 	if (err) {
-		LOG_WRN("caliper: connection failed (0x%02x)", err);
-		bt_conn_unref(cal_conn);
-		cal_conn = NULL;
+		LOG_WRN("%s: connection failed (0x%02x)", sname(s), err);
+		bt_conn_unref(s->conn);
+		s->conn = NULL;
 		k_mutex_unlock(&lock);
 		return;
 	}
 	k_mutex_unlock(&lock);
 
-	LOG_INF("caliper: connected, asking for encryption");
+	LOG_INF("%s: connected, asking for encryption", sname(s));
 	int e = bt_conn_set_security(conn, BT_SECURITY_L2);
 
 	if (e) {
-		LOG_WRN("caliper: encryption request failed (%d), trying without", e);
-		cal_hogp_start(conn);
+		LOG_WRN("%s: encryption request failed (%d), trying without", sname(s), e);
+		cal_hogp_start(slot_index(s), conn);
 	}
 }
 
 static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	k_mutex_lock(&lock, K_FOREVER);
-	if (conn != cal_conn) {
+	struct slot *s = slot_of_conn(conn);
+
+	if (s == NULL) {
 		k_mutex_unlock(&lock);
 		return;
 	}
-	LOG_INF("caliper: disconnected (0x%02x)", reason);
-	cal_hogp_reset();
-	cal_keys_release_all();
-	ready = false;
-	connecting = false;
-	bt_conn_unref(cal_conn);
-	cal_conn = NULL;
+	LOG_INF("%s: disconnected (0x%02x)", sname(s), reason);
+	cal_hogp_reset(slot_index(s));
+	cal_keys_release_all(slot_index(s));
+	s->ready = false;
+	s->connecting = false;
+	bt_conn_unref(s->conn);
+	s->conn = NULL;
 	k_mutex_unlock(&lock);
 
 	k_work_reschedule(&apply_work, K_MSEC(200));
@@ -498,25 +635,28 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason)
 static void on_security_changed(struct bt_conn *conn, bt_security_t level,
 				enum bt_security_err err)
 {
-	if (conn != cal_conn) {
+	struct slot *s = slot_of_conn(conn);
+
+	if (s == NULL) {
 		return;
 	}
 	if (err) {
 		const char *hint = "";
 
 		if (err == BT_SECURITY_ERR_PIN_OR_KEY_MISSING) {
-			hint = ": the caliper lost its pairing, use &cal CAL_FORGET and pair again";
+			hint = ": it lost its pairing, use &cal CAL_FORGET (for this slot) and pair "
+			       "again";
 		} else if ((err == BT_SECURITY_ERR_AUTH_REQUIREMENT ||
 			    err == BT_SECURITY_ERR_PAIR_NOT_SUPPORTED) &&
 			   !IS_ENABLED(CONFIG_KORZ_CALIPER_LEGACY_PAIRING)) {
 			hint = ": the device needs legacy pairing, see CONFIG_KORZ_CALIPER_LEGACY_PAIRING";
 		}
-		LOG_WRN("caliper: pairing/encryption failed (err %d)%s", err, hint);
+		LOG_WRN("%s: pairing/encryption failed (err %d)%s", sname(s), err, hint);
 		bt_conn_disconnect(conn, BT_HCI_ERR_AUTH_FAIL);
 		return;
 	}
-	LOG_INF("caliper: encrypted (level %d)", level);
-	cal_hogp_start(conn);
+	LOG_INF("%s: encrypted (level %d)", sname(s), level);
+	cal_hogp_start(slot_index(s), conn);
 }
 
 BT_CONN_CB_DEFINE(korz_caliper_conn_cb) = {
@@ -526,42 +666,64 @@ BT_CONN_CB_DEFINE(korz_caliper_conn_cb) = {
 };
 
 /* ---------------------------------------------------------------------------------------------
- * Remembering the device
+ * Remembering the devices (slot 0: "korz_cal/addr", the others "korz_cal/addr1" ...)
  * ------------------------------------------------------------------------------------------- */
 
-void cal_link_setup_done(struct bt_conn *conn, bool ok)
+static void settings_key(int slot, char *out, size_t len)
 {
-	if (conn != cal_conn) {
+	if (slot == 0) {
+		snprintf(out, len, "korz_cal/addr");
+	} else {
+		snprintf(out, len, "korz_cal/addr%d", slot);
+	}
+}
+
+void cal_link_setup_done(uint8_t slot, struct bt_conn *conn, bool ok)
+{
+	struct slot *s = &sl[slot];
+
+	if (conn != s->conn) {
 		return;
 	}
 	if (!ok) {
-		LOG_WRN("caliper: not usable as a keyboard, disconnecting");
+		LOG_WRN("%s: not usable as a keyboard, disconnecting", sname(s));
 		bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 		return;
 	}
 
-	ready = true;
-	notify();
+	s->ready = true;
+	notify(s);
 
 	const bt_addr_le_t *dst = bt_conn_get_dst(conn);
 
-	if (!have_bond || !bt_addr_le_eq(dst, &bond_addr)) {
-		char s[BT_ADDR_LE_STR_LEN];
+	if (!s->have_bond || !bt_addr_le_eq(dst, &s->bond)) {
+		char str[BT_ADDR_LE_STR_LEN];
+		char key[24];
 
-		bond_addr = *dst;
-		have_bond = true;
-		bt_addr_le_to_str(dst, s, sizeof(s));
-		LOG_INF("caliper: remembered %s", s);
-		settings_save_one("korz_cal/addr", &bond_addr, sizeof(bond_addr));
+		s->bond = *dst;
+		s->have_bond = true;
+		bt_addr_le_to_str(dst, str, sizeof(str));
+		LOG_INF("%s: remembered %s", sname(s), str);
+		settings_key(slot, key, sizeof(key));
+		settings_save_one(key, &s->bond, sizeof(s->bond));
 	}
-	LOG_INF("caliper: ready");
+	LOG_INF("%s: ready", sname(s));
 }
 
 static int settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
-	if (settings_name_steq(name, "addr", NULL) && len == sizeof(bond_addr)) {
-		if (read_cb(cb_arg, &bond_addr, sizeof(bond_addr)) == sizeof(bond_addr)) {
-			have_bond = true;
+	int slot = -1;
+
+	if (strcmp(name, "addr") == 0) {
+		slot = 0;
+	} else if (strncmp(name, "addr", 4) == 0 && name[4] >= '1' && name[4] <= '9' &&
+		   name[5] == '\0') {
+		slot = name[4] - '0';
+	}
+	if (slot >= 0 && slot < CAL_SLOTS && len == sizeof(sl[slot].bond)) {
+		if (read_cb(cb_arg, &sl[slot].bond, sizeof(sl[slot].bond)) ==
+		    sizeof(sl[slot].bond)) {
+			sl[slot].have_bond = true;
 		}
 	}
 	return 0;
@@ -569,98 +731,141 @@ static int settings_set(const char *name, size_t len, settings_read_cb read_cb, 
 
 SETTINGS_STATIC_HANDLER_DEFINE(korz_cal, "korz_cal", NULL, settings_set, NULL, NULL);
 
-static void window_open_locked(void)
+/* ---------------------------------------------------------------------------------------------
+ * Commands
+ * ------------------------------------------------------------------------------------------- */
+
+static void window_open_locked(struct slot *s)
 {
-	window_open = true;
+	s->window_open = true;
 #if CAL_SEARCH_MINUTES > 0
-	k_work_reschedule(&window_work, K_MINUTES(CAL_SEARCH_MINUTES));
+	k_work_reschedule(&s->window_work, K_MINUTES(CAL_SEARCH_MINUTES));
 #endif
 }
 
 static void window_end_fn(struct k_work *work)
 {
-	ARG_UNUSED(work);
+	struct slot *s = CONTAINER_OF(k_work_delayable_from_work(work), struct slot, window_work);
+
 	k_mutex_lock(&lock, K_FOREVER);
-	window_open = false;
-	LOG_INF("caliper: search window closed, resting");
+	s->window_open = false;
+	LOG_INF("%s: search window closed, resting", sname(s));
+	k_mutex_unlock(&lock);
+	k_work_reschedule(&apply_work, K_NO_WAIT);
+}
+
+static void hunt_end(struct slot *s)
+{
+	k_mutex_lock(&lock, K_FOREVER);
+	s->hunting = false;
+	LOG_INF("%s: hunt over", sname(s));
 	k_mutex_unlock(&lock);
 	k_work_reschedule(&apply_work, K_NO_WAIT);
 }
 
 static void hunt_end_fn(struct k_work *work)
 {
-	ARG_UNUSED(work);
-	k_mutex_lock(&lock, K_FOREVER);
-	hunting = false;
-	LOG_INF("caliper: hunt over");
-	k_mutex_unlock(&lock);
-	k_work_reschedule(&apply_work, K_NO_WAIT);
+	hunt_end(CONTAINER_OF(k_work_delayable_from_work(work), struct slot, hunt_work));
 }
 
-void korz_caliper_hunt(uint32_t seconds)
+void korz_caliper_slot_hunt(uint8_t slot, uint32_t seconds)
 {
+	if (slot >= CAL_SLOTS) {
+		return;
+	}
+	struct slot *s = &sl[slot];
+
 	if (seconds == 0) { /* end a hunt now */
-		k_work_cancel_delayable(&hunt_work);
-		if (hunting) {
-			hunt_end_fn(NULL);
+		k_work_cancel_delayable(&s->hunt_work);
+		if (s->hunting) {
+			hunt_end(s);
 		}
 		return;
 	}
 	k_mutex_lock(&lock, K_FOREVER);
-	hunting = true;
-	LOG_INF("caliper: hunting for %u s", (unsigned int)seconds);
+	s->hunting = true;
+	LOG_INF("%s: hunting for %u s", sname(s), (unsigned int)seconds);
 	k_mutex_unlock(&lock);
-	k_work_reschedule(&hunt_work, K_SECONDS(seconds));
+	k_work_reschedule(&s->hunt_work, K_SECONDS(seconds));
 	k_work_reschedule(&apply_work, K_NO_WAIT);
 }
 
-void korz_caliper_search(void)
+void korz_caliper_slot_search(uint8_t slot)
 {
+	if (slot >= CAL_SLOTS) {
+		return;
+	}
+	struct slot *s = &sl[slot];
+
 	k_mutex_lock(&lock, K_FOREVER);
-	window_open_locked();
-	LOG_INF("caliper: search window open (%d min)", CAL_SEARCH_MINUTES);
+	window_open_locked(s);
+	LOG_INF("%s: search window open (%d min)", sname(s), CAL_SEARCH_MINUTES);
 	k_mutex_unlock(&lock);
 	k_work_reschedule(&apply_work, K_NO_WAIT);
 }
 
-void korz_caliper_rest(void)
+void korz_caliper_slot_rest(uint8_t slot)
 {
+	ARG_UNUSED(slot);
 #if CAL_SEARCH_MINUTES > 0
-	k_work_cancel_delayable(&window_work);
-	window_end_fn(NULL);
+	if (slot >= CAL_SLOTS) {
+		return;
+	}
+	k_work_cancel_delayable(&sl[slot].window_work);
+	window_end_fn(&sl[slot].window_work.work);
 #endif
 }
 
-void korz_caliper_forget(void)
+void korz_caliper_slot_forget(uint8_t slot)
 {
+	if (slot >= CAL_SLOTS) {
+		return;
+	}
+	struct slot *s = &sl[slot];
+
 	k_mutex_lock(&lock, K_FOREVER);
-	window_open_locked(); /* forgetting is for pairing a new one: look for it */
-	if (have_bond) {
-		LOG_INF("caliper: forgetting the paired device");
-		bt_unpair(BT_ID_DEFAULT, &bond_addr); /* also drops the link if connected */
-		have_bond = false;
-		settings_delete("korz_cal/addr");
-	} else if (cal_conn != NULL && !connecting) {
-		bt_conn_disconnect(cal_conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+	window_open_locked(s); /* forgetting is for pairing a new one: look for it */
+	if (s->have_bond) {
+		char key[24];
+
+		LOG_INF("%s: forgetting the paired device", sname(s));
+		bt_unpair(BT_ID_DEFAULT, &s->bond); /* also drops the link if connected */
+		s->have_bond = false;
+		settings_key(slot, key, sizeof(key));
+		settings_delete(key);
+	} else if (s->conn != NULL && !s->connecting) {
+		bt_conn_disconnect(s->conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	}
 	k_mutex_unlock(&lock);
 	k_work_reschedule(&apply_work, K_MSEC(200));
 }
 
-void korz_caliper_set_enabled(bool on)
+void korz_caliper_slot_set_enabled(uint8_t slot, bool on)
 {
-	k_mutex_lock(&lock, K_FOREVER);
-	enabled = on;
-	if (on) {
-		window_open_locked();
+	if (slot >= CAL_SLOTS) {
+		return;
 	}
-	LOG_INF("caliper: bridge %s", on ? "on" : "off");
-	if (!on && cal_conn != NULL && !connecting) {
-		bt_conn_disconnect(cal_conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+	struct slot *s = &sl[slot];
+
+	k_mutex_lock(&lock, K_FOREVER);
+	s->enabled = on;
+	if (on) {
+		window_open_locked(s);
+	}
+	LOG_INF("%s: bridge %s", sname(s), on ? "on" : "off");
+	if (!on && s->conn != NULL && !s->connecting) {
+		bt_conn_disconnect(s->conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	}
 	k_mutex_unlock(&lock);
 	k_work_reschedule(&apply_work, K_NO_WAIT);
 }
+
+/* the original single-device calls: slot 0 */
+void korz_caliper_hunt(uint32_t seconds) { korz_caliper_slot_hunt(0, seconds); }
+void korz_caliper_search(void) { korz_caliper_slot_search(0); }
+void korz_caliper_rest(void) { korz_caliper_slot_rest(0); }
+void korz_caliper_forget(void) { korz_caliper_slot_forget(0); }
+void korz_caliper_set_enabled(bool on) { korz_caliper_slot_set_enabled(0, on); }
 
 /* ---------------------------------------------------------------------------------------------
  * Start
@@ -672,17 +877,28 @@ static void start_fn(struct k_work *work)
 		k_work_reschedule(k_work_delayable_from_work(work), K_SECONDS(1));
 		return;
 	}
-	LOG_INF("caliper: started, searching for %s (min rssi %d, name prefix '%s')",
-		have_bond ? "the paired device" : "a new HID device", CAL_PAIR_MIN_RSSI,
-		CAL_NAME_PREFIX);
 	started = true;
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		LOG_INF("%s: started, slot %d, %s (min rssi %d, name prefix '%s')", slot_names[i], i,
+			sl[i].have_bond ? "paired" : "no device yet", CAL_PAIR_MIN_RSSI,
+			slot_prefix[i]);
+	}
 #if CAL_SEARCH_MINUTES > 0
 	if (CAL_SEARCH_AT_BOOT) {
 		k_mutex_lock(&lock, K_FOREVER);
-		window_open_locked();
+		for (int i = 0; i < CAL_SLOTS; i++) {
+			/* a paired slot looks for its device; of the unpaired ones only slot 0 does
+			 * (the others wait for &cal CAL_SLOT(n, CAL_SEARCH), so they do not take the
+			 * caliper) */
+			if (sl[i].have_bond || i == 0) {
+				window_open_locked(&sl[i]);
+			} else {
+				LOG_INF("%s: resting until its search key is pressed", slot_names[i]);
+			}
+		}
 		k_mutex_unlock(&lock);
 	} else {
-		LOG_INF("caliper: resting until the search key is pressed (&cal CAL_SEARCH)");
+		LOG_INF("resting until a search key is pressed (&cal CAL_SEARCH)");
 	}
 #endif
 	apply_fn(NULL);
@@ -693,6 +909,10 @@ static K_WORK_DELAYABLE_DEFINE(start_work, start_fn);
 
 static int caliper_init(void)
 {
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		k_work_init_delayable(&sl[i].window_work, window_end_fn);
+		k_work_init_delayable(&sl[i].hunt_work, hunt_end_fn);
+	}
 	k_work_schedule(&start_work, K_MSEC(CAL_START_DELAY_MS));
 	return 0;
 }

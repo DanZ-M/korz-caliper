@@ -12,6 +12,57 @@
 #ifndef CAL_NAME_PREFIX
 #define CAL_NAME_PREFIX ""
 #endif
+#ifndef CAL_SLOTS
+#define CAL_SLOTS 3
+#endif
+#ifndef CAL_SLOT_0_NAME
+#define CAL_SLOT_0_NAME "CALIPER"
+#endif
+#ifndef CAL_SLOT_0_PREFIX
+#define CAL_SLOT_0_PREFIX CAL_NAME_PREFIX
+#endif
+#ifndef CAL_SLOT_0_KEYFIX
+#define CAL_SLOT_0_KEYFIX 1
+#endif
+#ifndef CAL_SLOT_0_READING
+#define CAL_SLOT_0_READING 1
+#endif
+#ifndef CAL_SLOT_1_NAME
+#define CAL_SLOT_1_NAME "NUMPAD"
+#endif
+#ifndef CAL_SLOT_1_PREFIX
+#define CAL_SLOT_1_PREFIX ""
+#endif
+#ifndef CAL_SLOT_1_KEYFIX
+#define CAL_SLOT_1_KEYFIX 0
+#endif
+#ifndef CAL_SLOT_1_READING
+#define CAL_SLOT_1_READING 0
+#endif
+#ifndef CAL_SLOT_2_NAME
+#define CAL_SLOT_2_NAME "DEVICE 3"
+#endif
+#ifndef CAL_SLOT_2_PREFIX
+#define CAL_SLOT_2_PREFIX ""
+#endif
+#ifndef CAL_SLOT_2_KEYFIX
+#define CAL_SLOT_2_KEYFIX 0
+#endif
+#ifndef CAL_SLOT_2_READING
+#define CAL_SLOT_2_READING 0
+#endif
+#ifndef CAL_SLOT_3_NAME
+#define CAL_SLOT_3_NAME "DEVICE 4"
+#endif
+#ifndef CAL_SLOT_3_PREFIX
+#define CAL_SLOT_3_PREFIX ""
+#endif
+#ifndef CAL_SLOT_3_KEYFIX
+#define CAL_SLOT_3_KEYFIX 0
+#endif
+#ifndef CAL_SLOT_3_READING
+#define CAL_SLOT_3_READING 0
+#endif
 #ifndef CAL_PAIR_MIN_RSSI
 #define CAL_PAIR_MIN_RSSI -70
 #endif
@@ -60,6 +111,19 @@
 #endif
 #if CAL_HUNT_SCAN_WINDOW_MS < 3 || CAL_HUNT_SCAN_WINDOW_MS > CAL_HUNT_SCAN_INTERVAL_MS
 #error "caliper_config.h: CAL_HUNT_SCAN_WINDOW_MS must be 3..CAL_HUNT_SCAN_INTERVAL_MS"
+#endif
+#if CAL_SLOTS < 1 || CAL_SLOTS > 4
+#error "caliper_config.h: CAL_SLOTS must be 1..4"
+#endif
+#if CAL_SLOT_0_READING < 0 || CAL_SLOT_0_READING > 1 || CAL_SLOT_1_READING < 0 || \
+	CAL_SLOT_1_READING > 1 || CAL_SLOT_2_READING < 0 || CAL_SLOT_2_READING > 1 || \
+	CAL_SLOT_3_READING < 0 || CAL_SLOT_3_READING > 1
+#error "caliper_config.h: CAL_SLOT_n_READING must be 0 or 1"
+#endif
+#if CAL_SLOT_0_KEYFIX < 0 || CAL_SLOT_0_KEYFIX > 1 || CAL_SLOT_1_KEYFIX < 0 || \
+	CAL_SLOT_1_KEYFIX > 1 || CAL_SLOT_2_KEYFIX < 0 || CAL_SLOT_2_KEYFIX > 1 || \
+	CAL_SLOT_3_KEYFIX < 0 || CAL_SLOT_3_KEYFIX > 1
+#error "caliper_config.h: CAL_SLOT_n_KEYFIX must be 0 or 1"
 #endif
 #if CAL_MAX_REPORTS < 1 || CAL_MAX_REPORTS > 16
 #error "caliper_config.h: CAL_MAX_REPORTS must be 1..16"
