@@ -100,7 +100,10 @@ enum korz_caliper_state korz_caliper_state(void)
 	if (cal_conn != NULL && !connecting) {
 		return KORZ_CALIPER_SETUP;
 	}
-	if (!window_open && !hunting) {
+	if (hunting) {
+		return KORZ_CALIPER_HUNTING;
+	}
+	if (!window_open) {
 		return KORZ_CALIPER_RESTING;
 	}
 	return KORZ_CALIPER_SEARCHING;
@@ -596,7 +599,11 @@ static void hunt_end_fn(struct k_work *work)
 
 void korz_caliper_hunt(uint32_t seconds)
 {
-	if (seconds == 0) {
+	if (seconds == 0) { /* end a hunt now */
+		k_work_cancel_delayable(&hunt_work);
+		if (hunting) {
+			hunt_end_fn(NULL);
+		}
 		return;
 	}
 	k_mutex_lock(&lock, K_FOREVER);

@@ -10,6 +10,7 @@ enum korz_caliper_state {
 	KORZ_CALIPER_SETUP,     /* connected, pairing / reading its HID description */
 	KORZ_CALIPER_READY,     /* readings arrive */
 	KORZ_CALIPER_RESTING,   /* not connected and not searching (search window closed) */
+	KORZ_CALIPER_HUNTING,   /* not connected, searching harder (korz_caliper_hunt) */
 };
 
 /* Raised (on the system work queue) when korz_caliper_state() or korz_caliper_is_enabled() changes:
@@ -26,7 +27,7 @@ bool korz_caliper_is_paired(void);
 
 /* Open a search window (CAL_SEARCH_MINUTES) for the caliper; restarts it if one is open. */
 void korz_caliper_search(void);
-/* Search harder for `seconds`, also when the search window is closed. Ends when the caliper connects. */
+/* Search harder for `seconds`, also when the search window is closed; 0 ends a hunt now. */
 void korz_caliper_hunt(uint32_t seconds);
 /* Close the search window now: stop looking. A connected caliper stays connected. */
 void korz_caliper_rest(void);
