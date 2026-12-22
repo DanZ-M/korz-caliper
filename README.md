@@ -95,6 +95,8 @@ pairing, search window and hunt; names, name filters and key handling are in sec
   goes to the first searching, unpaired slot whose `CAL_SLOT_n_PREFIX` fits.
 - Forget only forgets (no search is opened, or a device that is still on would be taken straight back). Pressing search on an unpaired slot closes the search of the other unpaired slots, so the new device goes to the slot you chose.
 - At power-on only paired slots, and slot 0, look for their device; the others wait for their search key.
+- Always: with "always" on, a slot with a paired device looks for it all the time, so the keyboard listens for it whenever it appears (at work). Off, it looks only inside the search window of `CAL_SEARCH_MINUTES` (at home, no radio time spent on a device that is away). Switch it per slot on the connections screen (key `A`); the dongle remembers it (`korz_cal/always<n>`). `CAL_SLOT_n_ALWAYS` is the value before the first choice (default 0). Rest closes the window only; it does not stop "always".
+- Connection values: the numpad asks for latency 100 with a timeout of 300 ms, which Bluetooth refuses (the timeout must be more than 2 x (1 + latency) x interval). With `CAL_SLOT_n_CONNFIX 1` (default for slot 1) the dongle asks the device, once it is ready, for `CAL_CONN_*` values (15-30 ms, latency 10, timeout 2 s). A device that sleeps or is switched off still drops its link: that is normal and it reconnects.
 - `CAL_SLOT_n_KEYFIX 0` (default for slots 1-3) sends the device's keys unchanged; slot 0 goes through `CAL_REMAP`.
 - Pairings are saved as `korz_cal/addr` (slot 0, as before) and `korz_cal/addr1` ... `addr3`. Every pairing also takes a
   Bluetooth bond: the dongle's `.conf` needs `CONFIG_BT_MAX_PAIRED` of at least halves + profiles + slots (10 is enough).

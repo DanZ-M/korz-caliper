@@ -32,6 +32,7 @@ LOG_MODULE_REGISTER(korz_caliper, CONFIG_KORZ_CALIPER_LOG_LEVEL);
 
 struct slot {
 	bool enabled;
+	bool always;      /* a paired device is looked for all the time, window or not */
 	bool window_open; /* a search window is open (always, with CAL_SEARCH_MINUTES 0) */
 	bool hunting;     /* a hunt is on: harder scan, even with the window closed */
 	bool connecting;  /* bt_conn_le_create sent, waiting for the result */
@@ -46,6 +47,15 @@ struct slot {
 static struct slot sl[CAL_SLOTS] = {
 	[0 ... CAL_SLOTS - 1] = {.enabled = true, .window_open = (CAL_SEARCH_MINUTES == 0)},
 };
+
+/* CAL_SLOT_n_ALWAYS: the start value; what the user chose later is saved and wins */
+/* CAL_SLOT_n_CONNFIX: ask the device for connection values Bluetooth accepts (the numpad asks
+ * for latency 100 with a timeout of 300 ms, which is invalid) */
+static const bool slot_connfix[] = {CAL_SLOT_0_CONNFIX, CAL_SLOT_1_CONNFIX, CAL_SLOT_2_CONNFIX,
+				    CAL_SLOT_3_CONNFIX};
+static bool always_saved[CAL_SLOTS]; /* a saved choice exists */
+static const bool always_default[] = {CAL_SLOT_0_ALWAYS, CAL_SLOT_1_ALWAYS, CAL_SLOT_2_ALWAYS,
+				      CAL_SLOT_3_ALWAYS};
 
 static const char *const slot_names[] = {CAL_SLOT_0_NAME, CAL_SLOT_1_NAME, CAL_SLOT_2_NAME,
 					 CAL_SLOT_3_NAME};
@@ -103,7 +113,8 @@ static struct slot *slot_of_conn(const struct bt_conn *conn)
 
 static bool slot_wants(const struct slot *s)
 {
-	return s->enabled && started && s->conn == NULL && (s->window_open || s->hunting);
+	return s->enabled && started && s->conn == NULL &&
+	       (s->window_open || s->hunting || (s->always && s->have_bond));
 }
 
 static bool any_wants(void)
@@ -154,7 +165,7 @@ static enum korz_caliper_state state_of(const struct slot *s)
 	if (s->hunting) {
 		return KORZ_CALIPER_HUNTING;
 	}
-	if (!s->window_open) {
+	if (!s->window_open && !(s->always && s->have_bond)) {
 		return KORZ_CALIPER_RESTING;
 	}
 	return KORZ_CALIPER_SEARCHING;
@@ -201,6 +212,7 @@ enum korz_caliper_state korz_caliper_slot_state(uint8_t slot)
 
 bool korz_caliper_slot_is_paired(uint8_t slot) { return slot < CAL_SLOTS && sl[slot].have_bond; }
 bool korz_caliper_slot_is_enabled(uint8_t slot) { return slot < CAL_SLOTS && sl[slot].enabled; }
+bool korz_caliper_slot_is_always(uint8_t slot) { return slot < CAL_SLOTS && sl[slot].always; }
 
 enum korz_caliper_state korz_caliper_state(void) { return korz_caliper_slot_state(0); }
 bool korz_caliper_is_paired(void) { return korz_caliper_slot_is_paired(0); }
@@ -694,6 +706,20 @@ void cal_link_setup_done(uint8_t slot, struct bt_conn *conn, bool ok)
 	s->ready = true;
 	notify(s);
 
+	if (slot_connfix[slot]) {
+		struct bt_le_conn_param cp = {
+			.interval_min = CAL_CONN_INTERVAL_MIN_MS * 4 / 5,
+			.interval_max = (CAL_CONN_INTERVAL_MAX_MS * 4 + 4) / 5,
+			.latency = CAL_CONN_LATENCY,
+			.timeout = CAL_CONN_TIMEOUT_MS / 10,
+		};
+		int err = bt_conn_le_param_update(conn, &cp);
+
+		LOG_INF("%s: asked for interval %d-%d ms, latency %d, timeout %d ms (%d)", sname(s),
+			CAL_CONN_INTERVAL_MIN_MS, CAL_CONN_INTERVAL_MAX_MS, CAL_CONN_LATENCY,
+			CAL_CONN_TIMEOUT_MS, err);
+	}
+
 	const bt_addr_le_t *dst = bt_conn_get_dst(conn);
 
 	if (!s->have_bond || !bt_addr_le_eq(dst, &s->bond)) {
@@ -714,6 +740,16 @@ static int settings_set(const char *name, size_t len, settings_read_cb read_cb, 
 {
 	int slot = -1;
 
+	if (strncmp(name, "always", 6) == 0 && name[6] >= '0' && name[6] <= '9' && name[7] == '\0') {
+		uint8_t v = 0;
+		int n = name[6] - '0';
+
+		if (n < CAL_SLOTS && len == 1 && read_cb(cb_arg, &v, 1) == 1) {
+			sl[n].always = v != 0;
+			always_saved[n] = true;
+		}
+		return 0;
+	}
 	if (strcmp(name, "addr") == 0) {
 		slot = 0;
 	} else if (strncmp(name, "addr", 4) == 0 && name[4] >= '1' && name[4] <= '9' &&
@@ -861,6 +897,25 @@ void korz_caliper_slot_forget(uint8_t slot)
 	k_work_reschedule(&apply_work, K_MSEC(200));
 }
 
+void korz_caliper_slot_set_always(uint8_t slot, bool on)
+{
+	if (slot >= CAL_SLOTS) {
+		return;
+	}
+	struct slot *s = &sl[slot];
+	char key[24];
+	uint8_t v = on;
+
+	k_mutex_lock(&lock, K_FOREVER);
+	s->always = on;
+	LOG_INF("%s: look for the device %s", sname(s), on ? "all the time" : "only in a search window");
+	snprintf(key, sizeof(key), "korz_cal/always%d", slot);
+	settings_save_one(key, &v, 1);
+	k_mutex_unlock(&lock);
+	k_work_reschedule(&apply_work, K_NO_WAIT);
+	notify(s);
+}
+
 void korz_caliper_slot_set_enabled(uint8_t slot, bool on)
 {
 	if (slot >= CAL_SLOTS) {
@@ -900,6 +955,9 @@ static void start_fn(struct k_work *work)
 	}
 	started = true;
 	for (int i = 0; i < CAL_SLOTS; i++) {
+		if (!always_saved[i]) {
+			sl[i].always = always_default[i];
+		}
 		LOG_INF("%s: started, slot %d, %s (min rssi %d, name prefix '%s')", slot_names[i], i,
 			sl[i].have_bond ? "paired" : "no device yet", CAL_PAIR_MIN_RSSI,
 			slot_prefix[i]);

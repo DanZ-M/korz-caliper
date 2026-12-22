@@ -58,6 +58,10 @@ const char *korz_caliper_slot_name(uint8_t slot); /* CAL_SLOT_n_NAME */
 enum korz_caliper_state korz_caliper_slot_state(uint8_t slot);
 bool korz_caliper_slot_is_paired(uint8_t slot);
 bool korz_caliper_slot_is_enabled(uint8_t slot);
+/* "always": a paired device is looked for all the time, not only in a search window. Saved in the dongle
+ * (CAL_SLOT_n_ALWAYS is the start value). Does nothing for a slot without a paired device. */
+bool korz_caliper_slot_is_always(uint8_t slot);
+void korz_caliper_slot_set_always(uint8_t slot, bool on);
 void korz_caliper_slot_set_enabled(uint8_t slot, bool on);
 void korz_caliper_slot_search(uint8_t slot);
 void korz_caliper_slot_hunt(uint8_t slot, uint32_t seconds);

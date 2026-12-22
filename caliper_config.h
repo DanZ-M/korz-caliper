@@ -55,6 +55,11 @@
  *                        Slot 0 uses CAL_NAME_PREFIX above.
  *   CAL_SLOT_n_KEYFIX    1 = this device's keys go through section 3 (keypad to digits, CAL_REMAP),
  *                        0 = they go to the computer as they are (use for a numpad)
+ *   CAL_SLOT_n_ALWAYS    1 = look for the paired device all the time (not only for CAL_SEARCH_MINUTES). The
+ *                        connections screen switches it per slot (key A) and the dongle remembers the choice;
+ *                        this is the value before the first choice. Costs radio time and battery while the device is away.
+ *   CAL_SLOT_n_CONNFIX  1 = once connected, ask the device for the connection values below (CAL_CONN_*). Some
+ *                        devices ask for values Bluetooth refuses (the numpad: latency 100, timeout 300 ms).
  *   CAL_SLOT_n_READING   1 = this device's keys can go to the calculator as a reading
  * =========================================================================== */
 
@@ -64,21 +69,29 @@
 #define CAL_SLOT_0_PREFIX    CAL_NAME_PREFIX
 #define CAL_SLOT_0_KEYFIX    1
 #define CAL_SLOT_0_READING   1
+#define CAL_SLOT_0_ALWAYS    0
+#define CAL_SLOT_0_CONNFIX   0
 
 #define CAL_SLOT_1_NAME      "NUMPAD"
 #define CAL_SLOT_1_PREFIX    ""
 #define CAL_SLOT_1_KEYFIX    0
 #define CAL_SLOT_1_READING   0
+#define CAL_SLOT_1_ALWAYS    0
+#define CAL_SLOT_1_CONNFIX   1
 
 #define CAL_SLOT_2_NAME      "DEVICE 3"
 #define CAL_SLOT_2_PREFIX    ""
 #define CAL_SLOT_2_KEYFIX    0
 #define CAL_SLOT_2_READING   0
+#define CAL_SLOT_2_ALWAYS    0
+#define CAL_SLOT_2_CONNFIX   0
 
 #define CAL_SLOT_3_NAME      "DEVICE 4"
 #define CAL_SLOT_3_PREFIX    ""
 #define CAL_SLOT_3_KEYFIX    0
 #define CAL_SLOT_3_READING   0
+#define CAL_SLOT_3_ALWAYS    0
+#define CAL_SLOT_3_CONNFIX   0
 
 
 /* ===========================================================================
@@ -105,6 +118,14 @@
  * window can be at most the interval; equal values listen all the time (uses more power).   */
 #define CAL_HUNT_SCAN_INTERVAL_MS 60 /* 3 - 10240 */
 #define CAL_HUNT_SCAN_WINDOW_MS   50 /* 3 - interval */
+
+/* 1c. CONNECTION VALUES (for the slots with CAL_SLOT_n_CONNFIX 1) ---------------------------
+ * The timeout must be more than 2 x (1 + latency) x interval max, or Bluetooth refuses them.
+ * A larger latency saves the device's battery but delays the first key after a pause.      */
+#define CAL_CONN_INTERVAL_MIN_MS 15   /* 8 - max */
+#define CAL_CONN_INTERVAL_MAX_MS 30   /* min - 4000 */
+#define CAL_CONN_LATENCY         10   /* 0 - 499 */
+#define CAL_CONN_TIMEOUT_MS      2000 /* 100 - 32000 */
 
 
 /* ===========================================================================
