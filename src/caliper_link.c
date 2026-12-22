@@ -842,8 +842,10 @@ void korz_caliper_slot_forget(uint8_t slot)
 	struct slot *s = &sl[slot];
 
 	k_mutex_lock(&lock, K_FOREVER);
-	claim_pairing_locked(s);
-	window_open_locked(s); /* forgetting is for pairing a new one: look for it */
+	/* forgetting only forgets: the device may still be on and would be taken straight back.
+	 * Pairing a new one is the search key's job. */
+	k_work_cancel_delayable(&s->window_work);
+	s->window_open = false;
 	if (s->have_bond) {
 		char key[24];
 

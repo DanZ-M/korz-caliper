@@ -43,7 +43,9 @@
  * the others can be a numpad, a second caliper, ... Keys for a slot other than 0 name the slot:
  *   &cal CAL_SLOT(1, CAL_SEARCH)     &cal CAL_SLOT(1, CAL_FORGET)     &cal CAL_SLOT(1, CAL_REST)
  * (with no CAL_SLOT the key is for slot 0, so existing keys do not change).
- * To pair a device: open ITS slot's search (or forget it), then put the device in pairing mode.
+ * To pair a device: press ITS slot's search key, then put the device in pairing mode.
+ * Forget (&cal CAL_FORGET, or CAL_SLOT(n, CAL_FORGET)) only forgets: switch the old device off,
+ * then press the search key of the slot that should get the new one.
  * Pair one device at a time: a new device goes to the first searching slot whose name filter fits.
  * At power-on only paired slots (and slot 0) look for their device; the others wait for the key.
  *
