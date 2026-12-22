@@ -93,6 +93,7 @@ pairing, search window and hunt; names, name filters and key handling are in sec
   `CAL_FORGET`, `CAL_REST`, `CAL_ON`, `CAL_OFF`, `CAL_ONOFF`).
 - Pairing the numpad: `&cal CAL_SLOT(1, CAL_SEARCH)`, put the numpad in pairing mode. Pair one device at a time: a new device
   goes to the first searching, unpaired slot whose `CAL_SLOT_n_PREFIX` fits.
+- Pressing search (on an unpaired slot) or forget closes the search of the other unpaired slots, so the new device goes to the slot you chose.
 - At power-on only paired slots, and slot 0, look for their device; the others wait for their search key.
 - `CAL_SLOT_n_KEYFIX 0` (default for slots 1-3) sends the device's keys unchanged; slot 0 goes through `CAL_REMAP`.
 - Pairings are saved as `korz_cal/addr` (slot 0, as before) and `korz_cal/addr1` ... `addr3`. Every pairing also takes a

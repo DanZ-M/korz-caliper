@@ -743,6 +743,21 @@ static void window_open_locked(struct slot *s)
 #endif
 }
 
+/* The user chose a slot to pair a new device: the other slots without a pairing stop looking, so
+ * they cannot take the device (slot 0 would, being first, while its boot window is open). */
+static void claim_pairing_locked(struct slot *target)
+{
+	for (int i = 0; i < CAL_SLOTS; i++) {
+		struct slot *o = &sl[i];
+
+		if (o != target && !o->have_bond && o->window_open) {
+			k_work_cancel_delayable(&o->window_work);
+			o->window_open = false;
+			LOG_INF("%s: search closed, %s is being paired", sname(o), sname(target));
+		}
+	}
+}
+
 static void window_end_fn(struct k_work *work)
 {
 	struct slot *s = CONTAINER_OF(k_work_delayable_from_work(work), struct slot, window_work);
@@ -798,6 +813,9 @@ void korz_caliper_slot_search(uint8_t slot)
 	struct slot *s = &sl[slot];
 
 	k_mutex_lock(&lock, K_FOREVER);
+	if (!s->have_bond) {
+		claim_pairing_locked(s);
+	}
 	window_open_locked(s);
 	LOG_INF("%s: search window open (%d min)", sname(s), CAL_SEARCH_MINUTES);
 	k_mutex_unlock(&lock);
@@ -824,6 +842,7 @@ void korz_caliper_slot_forget(uint8_t slot)
 	struct slot *s = &sl[slot];
 
 	k_mutex_lock(&lock, K_FOREVER);
+	claim_pairing_locked(s);
 	window_open_locked(s); /* forgetting is for pairing a new one: look for it */
 	if (s->have_bond) {
 		char key[24];
