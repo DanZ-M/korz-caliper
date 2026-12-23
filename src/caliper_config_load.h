@@ -120,6 +120,10 @@
 #ifndef CAL_SLOT_3_CONNFIX
 #define CAL_SLOT_3_CONNFIX 0
 #endif
+/* the number of keys of the physical layout: the virtual key positions of the devices start after them */
+#ifndef CAL_VPOS_BASE
+#define CAL_VPOS_BASE 42
+#endif
 #ifndef CAL_HUNT_SCAN_WINDOW_MS
 #define CAL_HUNT_SCAN_WINDOW_MS 50
 #endif
@@ -173,6 +177,9 @@
 	CAL_SLOT_1_CONNFIX > 1 || CAL_SLOT_2_CONNFIX < 0 || CAL_SLOT_2_CONNFIX > 1 || \
 	CAL_SLOT_3_CONNFIX < 0 || CAL_SLOT_3_CONNFIX > 1
 #error "caliper_config.h: CAL_SLOT_n_CONNFIX must be 0 or 1"
+#endif
+#if CAL_VPOS_BASE < 1 || CAL_VPOS_BASE > 200
+#error "caliper_config.h: CAL_VPOS_BASE must be 1..200 (the number of keys of the physical layout)"
 #endif
 #if CAL_SLOT_0_ALWAYS < 0 || CAL_SLOT_0_ALWAYS > 1 || CAL_SLOT_1_ALWAYS < 0 || \
 	CAL_SLOT_1_ALWAYS > 1 || CAL_SLOT_2_ALWAYS < 0 || CAL_SLOT_2_ALWAYS > 1 || \

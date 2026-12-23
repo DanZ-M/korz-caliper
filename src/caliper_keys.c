@@ -379,6 +379,9 @@ static void reading_key(uint8_t slot, uint8_t u)
 
 static void send(uint8_t slot, uint8_t usage, bool pressed)
 {
+	if (cal_vkey_send(slot, 0, usage, pressed)) {
+		return; /* the keymap has this key (config/devices/slotN.h) */
+	}
 	uint32_t enc = map_usage(slot, usage);
 
 	if (enc == CAL_DROP) {
@@ -387,9 +390,17 @@ static void send(uint8_t slot, uint8_t usage, bool pressed)
 	raise_zmk_keycode_state_changed_from_encoded(enc, pressed, k_uptime_get());
 }
 
+/* consumer controls (volume, play, ...) held, per slot: the usage, 0 = none */
+static uint16_t cons_held[CAL_SLOTS];
+
 static void release_all(uint8_t slot)
 {
 	struct held_state *st = &hs[slot];
+
+	if (cons_held[slot]) {
+		cal_vkey_send(slot, 1, cons_held[slot], false);
+		cons_held[slot] = 0;
+	}
 
 	for (int i = 0; i < st->n; i++) {
 		if (st->typed[i]) {
@@ -416,8 +427,32 @@ static void process(const struct cal_report *rep)
 	const struct layout *l = layout_for(rep->slot, rep->id, false);
 
 	if (l == NULL) {
+		if (rep->len == 2 && cal_vkey_has_page(rep->slot, 1)) {
+			/* a consumer report: one 16-bit usage (volume up, mute, ...), 0 = released */
+			uint16_t u = rep->data[0] | (rep->data[1] << 8);
+
+			if (u != cons_held[rep->slot]) {
+				if (cons_held[rep->slot]) {
+					cal_vkey_send(rep->slot, 1, cons_held[rep->slot], false);
+				}
+				if (u) {
+					cal_vkey_send(rep->slot, 1, u, true);
+				}
+				cons_held[rep->slot] = u;
+			}
+			return;
+		}
 		if (rep->len != 8) {
-			LOG_DBG("slot %d: report id %d (%d bytes) ignored", rep->slot, rep->id, rep->len);
+			/* the first few of each kind show what this device sends (for the tables) */
+			static uint8_t shown;
+
+			if (shown < 12) {
+				shown++;
+				LOG_INF("%s: report id %d, %d bytes, not a keyboard report: %02x %02x %02x %02x",
+					korz_caliper_slot_name(rep->slot), rep->id, rep->len, rep->data[0],
+					rep->len > 1 ? rep->data[1] : 0, rep->len > 2 ? rep->data[2] : 0,
+					rep->len > 3 ? rep->data[3] : 0);
+			}
 			return;
 		}
 		l = &boot_layout; /* no usable report map: assume the standard keyboard report */

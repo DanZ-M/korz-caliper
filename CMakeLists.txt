@@ -9,7 +9,7 @@ endfunction()
 
 if(CONFIG_KORZ_CALIPER)
   zephyr_library()
-  zephyr_library_sources(src/caliper_link.c src/caliper_hogp.c src/caliper_keys.c)
+  zephyr_library_sources(src/caliper_link.c src/caliper_hogp.c src/caliper_keys.c src/caliper_vkeys.c)
   zephyr_library_sources_ifdef(CONFIG_KORZ_CALIPER_BEHAVIOR src/behavior_caliper.c)
   zephyr_include_directories(include)
   zephyr_library_include_directories(${APPLICATION_SOURCE_DIR}/include)

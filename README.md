@@ -130,3 +130,22 @@ Add the keys where you want them, for example on the macro layer: `&cal CAL_SEAR
 `korz_caliper_hunt(seconds)` (called by the korz-conn module when a profile linked to the caliper is
 selected) scans harder (`CAL_HUNT_SCAN_INTERVAL_MS` / `CAL_HUNT_SCAN_WINDOW_MS`) for that time, also
 when the search window is closed.
+
+## Virtual key positions (the keys of a device in your keymap)
+
+With a file `config/devices/slotN.h` (template: `devices/slot1.h` here) the keys of that device slot become key positions of
+ZMK's keymap, after the physical keys. What each one does is a normal binding, so it can be anything the keymap can do. The
+volume knob of the numpad arrives as consumer usages and works the same way. A key without a line in the file is typed as before;
+no file, nothing changes.
+
+Layers: ZMK looks for a binding from the highest active layer down; a position with no binding in a layer passes on to the next one
+(the log shows a warning, nothing else). So put the bindings in the first layer (layer 0, always active) and they work on every
+layer; put some in another layer too to make a key behave differently there. Do not use an always-on top layer: it becomes
+the "highest active layer", which layer-limited combos and layer colours look at.
+
+Setup, once: the dongle's matrix transform needs the extra positions (`korz_vpos.dtsi`, 24 of them) and layer 0 of the keymap the three lines
+that include the table (see the template). `CAL_VPOS_BASE` (default 42) is the number of physical keys. If the table has more lines than
+the keymap has positions, the build stops and says so.
+
+A numpad report that is not a keyboard report (consumer, mouse, pointer) shows up in the log as "report id N, M bytes ..." the first times,
+which tells what the device sends. Consumer reports of 2 bytes (one 16-bit usage) are read when the slot has `C` lines.
