@@ -14,19 +14,31 @@
  *
  * A key of the device that has no line here is typed as before. Delete the file to go back to that for all keys.
  *
- * The same lines go into the keymap twice, so the keys and the combos stay in this file:
+ * The same file goes into the keymap three times, so the keys, the combos and the behaviors of the numpad stay here:
  *   - in layer 0 (the first layer), after the last physical key:
  *         #define VK(kind, usage, binding) binding
  *         #define NPC(...)
+ *         #define NPB(...)
  *         #include "devices/slot1.h"
  *         #undef VK
  *         #undef NPC
+ *         #undef NPB
  *   - in the combos node of the keymap, after the other combos:
  *         #define VK(kind, usage, binding)
  *         #define NPC(name, delay, keys, bind) name { timeout-ms = <delay>; key-positions = <keys>; bindings = <bind>; slow-release; };
+ *         #define NPB(...)
  *         #include "devices/slot1.h"
  *         #undef VK
  *         #undef NPC
+ *         #undef NPB
+ *   - in the behaviors node of the keymap, after the other behaviors:
+ *         #define VK(kind, usage, binding)
+ *         #define NPC(...)
+ *         #define NPB(...) __VA_ARGS__
+ *         #include "devices/slot1.h"
+ *         #undef VK
+ *         #undef NPC
+ *         #undef NPB
  * so a change here changes the keymap too. Each line needs a position in the dongle's matrix transform
  * (korz_vpos.dtsi has 24); if you add lines, add positions there.
  */
@@ -67,3 +79,16 @@ VK(C, 0xB6, &kp C_PREV)
 NPC(NPBSP, 40, NP_9 NP_STAR, &kp BSPC)
 NPC(NPSTB, 40, NP_7 NP_8, &kp LS(TAB))
 NPC(NPTAB, 40, NP_8 NP_9, &kp TAB)
+
+/*
+ * BEHAVIORS of the numpad: NPB( ...the node, as in the keymap... ). Use them in the VK lines above (&npent) and in combos.
+ * Write "#binding-cells" after something on its line, never first: a line that starts with # is read as a preprocessor line.
+ * Example (remove the comment marks to use it, then put &npent in the 0x58 line instead of &kp KP_ENTER):
+ *
+ * NPB(npent: npent {
+ *     compatible = "zmk,behavior-hold-tap"; #binding-cells = <2>;
+ *     flavor = "tap-preferred";
+ *     tapping-term-ms = <200>;
+ *     bindings = <&kp>, <&kp>;
+ * };)
+ */
