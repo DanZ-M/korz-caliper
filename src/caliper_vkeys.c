@@ -28,6 +28,7 @@ struct vk {
 
 /* VK(kind, usage, binding): the binding is for the keymap, not read here */
 #define VK(kind, usage, binding) {CAL_VK_SLOT, VK_##kind, usage},
+#define NPC(...) /* a combo line of the same file: for the keymap only */
 
 static const struct vk vks[] = {
 #if __has_include("devices/slot0.h")
@@ -54,6 +55,7 @@ static const struct vk vks[] = {
 };
 
 #undef VK
+#undef NPC
 
 #define VK_COUNT ((int)ARRAY_SIZE(vks) - 1)
 
